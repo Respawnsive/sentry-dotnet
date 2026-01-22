@@ -164,6 +164,7 @@
     <Project Path="src/Sentry.Log4Net/Sentry.Log4Net.csproj" />
     <Project Path="src/Sentry.Maui.CommunityToolkit.Mvvm/Sentry.Maui.CommunityToolkit.Mvvm.csproj" />
     <Project Path="src/Sentry.Maui/Sentry.Maui.csproj" />
+    <Project Path="src/Sentry.Uno/Sentry.Uno.csproj" />
     <Project Path="src/Sentry.NLog/Sentry.NLog.csproj" />
     <Project Path="src/Sentry.OpenTelemetry.Exporter/Sentry.OpenTelemetry.Exporter.csproj" />
     <Project Path="src/Sentry.OpenTelemetry/Sentry.OpenTelemetry.csproj" />
@@ -201,6 +202,7 @@
     <Project Path="test/Sentry.Maui.Device.TestApp/Sentry.Maui.Device.TestApp.csproj" />
     <Project Path="test/Sentry.Maui.Tests/Sentry.Maui.Tests.csproj" />
     <Project Path="test/Sentry.MauiTrimTest/Sentry.MauiTrimTest.csproj" />
+    <Project Path="test/Sentry.Uno.Tests/Sentry.Uno.Tests.csproj" />
     <Project Path="test/Sentry.NLog.Tests/Sentry.NLog.Tests.csproj" />
     <Project Path="test/Sentry.OpenTelemetry.Exporter.Tests/Sentry.OpenTelemetry.Exporter.Tests.csproj" />
     <Project Path="test/Sentry.OpenTelemetry.Tests/Sentry.OpenTelemetry.Tests.csproj" />

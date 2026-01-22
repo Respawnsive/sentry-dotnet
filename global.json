@@ -6,6 +6,7 @@
     "allowPrerelease": false
   },
   "msbuild-sdks": {
-    "Azure.Functions.Sdk": "1.1.0"
+    "Azure.Functions.Sdk": "1.1.0",
+    "Uno.Sdk": "7.0.22"
   }
 }
