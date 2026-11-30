@@ -1,3 +1,4 @@
+#!/usr/bin/env -S dotnet --
 #:package Microsoft.CodeAnalysis.CSharp@4.10.0
 #:package Microsoft.CodeAnalysis.CSharp.Workspaces@4.10.0
 
@@ -8,7 +9,7 @@ using CodeFormatter = Microsoft.CodeAnalysis.Formatting.Formatter;
 
 if (args.Length != 1)
 {
-    Console.Error.WriteLine("Usage: patch-cocoa-bindings.cs <path/to/ApiDefinitions.cs>");
+    Console.Error.WriteLine("Usage: patch-cocoa-bindings.cs <path/to/ApiDefinition.cs>");
     return;
 }
 
@@ -18,12 +19,21 @@ const string Header = @"// -----------------------------------------------------
 // If changes are required, update the script instead.
 // -----------------------------------------------------------------------------
 
+#nullable enable
+
 ";
 var code = Header + File.ReadAllText(args[0]);
 
 // Fix broken multi-line comments
 code = Regex.Replace(code, @"(DEPRECATED_MSG_ATTRIBUTE\()\n\s*", "$1");
-code = Regex.Replace(code, @"(DEPRECATED_MSG_ATTRIBUTE\([^)]*?)""\s*\r?\n\s*""", "$1 ");
+// A single message can be split over three or more adjacent string literals. The pattern is
+// anchored on DEPRECATED_MSG_ATTRIBUTE( and scanning resumes past each match, so one pass joins
+// only the first pair - repeat to a fixed point or the tail stays on its own uncommented line.
+for (string previous = ""; previous != code;)
+{
+    previous = code;
+    code = Regex.Replace(code, @"(DEPRECATED_MSG_ATTRIBUTE\([^)]*?)""\s*\r?\n\s*""", "$1 ");
+}
 
 var tree = CSharpSyntaxTree.ParseText(code);
 var nodes = tree.GetCompilationUnitRoot()
@@ -32,48 +42,29 @@ var nodes = tree.GetCompilationUnitRoot()
     // Make enums, interfaces, and delegates internal
     .AsInternal("Sentry*", "internal")
     .WithAttribute("*Sentry*", "Internal")
-    // Adjust protocols (some are models)
-    .VerifyModel("SentryRedactOptions")
-    .VerifyModel("SentrySerializable")
-    .VerifyModel("SentrySpan")
-    .RemoveComment("SentryRRWebEvent", "[Model]")
-    .RemoveComment("SentryReplayBreadcrumbConverter", "[Model]")
-    .RemoveComment("SentryViewScreenshotProvider", "[Model]")
-    // Adjust base types
-    .WithAttribute("SentrySpan", "BaseType (typeof(NSObject))")
-    .WithAttribute("SentryRedactOptions", "BaseType (typeof(NSObject))")
     // Remove INSCopying due to https://github.com/xamarin/xamarin-macios/issues/17130
     .RemoveBaseType("INSCopying")
+    // Unused, and gated out of the public API for Cocoa v10 (getsentry/sentry-cocoa#9403).
+    .RemoveProperty("SentryObjCScope", "Serialize")
     // Fix property-to-method conversions
-    .PropertyToMethod("Sentry*", "Serialize")
-    .PropertyToMethod("SentrySpan", "ToTraceHeader")
-    .PropertyToMethod("SentryTraceContext", "ToBaggage")
-    .PropertyToMethod("PrivateSentrySDKOnly", "Capture*")
+    .PropertyToMethod("SentryObjCSpan", "ToTraceHeader")
+    .PropertyToMethod("SentryObjCTraceContext", "ToBaggage")
+    .PropertyToMethod("SentryObjCInternalScopeApi", "CreateScope")
+    .PropertyToMethod("SentryObjCInternalReplayApi", "Capture")
     // Verify the rest
     .VerifyProperty("*Sentry*", "*", "MethodToProperty") // TODO: replace broad patterns with one-by-one verification
-    .VerifyProperty("SentryOptions", "*Targets", "StronglyTypedNSArray")
+    .VerifyProperty("SentryObjCOptions", "*Targets", "StronglyTypedNSArray")
     // Fix delegate argument names
     .RenameParameter("NSError", "arg*", "error")
     .RenameParameter("NSHttpUrlResponse", "arg*", "response")
-    .RenameParameter("SentryEvent", "arg*", "@event")
-    .RenameParameter("SentrySamplingContext", "arg*", "samplingContext")
-    .RenameParameter("SentryBreadcrumb", "arg*", "breadcrumb")
-    .RenameParameter("SentrySpan", "arg*", "span")
-    .RenameParameter("SentryLog", "arg*", "log")
-    .RenameParameter("SentryProfileOptions", "arg*", "options")
-    // Fix interface names
-    .RenameInterface("ISentrySerializable", "SentrySerializable")
-    .RenameInterface("ISentryRedactOptions", "SentryRedactOptions")
-    .RenameBaseType("ISentrySerializable", "SentrySerializable")
-    .RenameBaseType("ISentryRedactOptions", "SentryRedactOptions")
-    // Rename conflicting SentryRRWebEvent (protocol vs. interface)
-    .RenameProtocol("SentryRRWebEvent", "ISentryRRWebEvent")
-    // Adjust nullable return delegates (though broken until this is fixed: https://github.com/xamarin/xamarin-macios/issues/17109)
-    .WithAttribute("SentryBeforeBreadcrumbCallback", "return: NullAllowed")
-    .WithAttribute("SentryBeforeSendEventCallback", "return: NullAllowed")
-    .WithAttribute("SentryTracesSamplerCallback", "return: NullAllowed")
-    // For PrivateApiDefinitions.cs
-    .WithModifier("SentryScope", "partial")
+    .RenameParameter("SentryObjCEvent", "arg*", "@event")
+    .RenameParameter("SentryObjCSamplingContext", "arg*", "samplingContext")
+    .RenameParameter("SentryObjCBreadcrumb", "arg*", "breadcrumb")
+    .RenameParameter("SentryObjCSpan", "arg*", "span")
+    // Fix nullable property attributes
+    .WithPropertyAttribute("SentryObjCOptions", "OnCrashedLastRun", "NullAllowed")
+    // Fix nullable generic type arguments
+    .ChangePropertyType("SentryObjCOptions", "OnLastRunStatusDetermined", "Action<SentryObjCLastRunStatus, SentryObjCEvent?>")
     // error CS0246: The type or namespace name 'iOS' could not be found
     .RemoveAttribute("iOS")
     // error CS0246: The type or namespace name 'Mac' could not be found
@@ -84,82 +75,69 @@ var nodes = tree.GetCompilationUnitRoot()
     .RemoveMethod("Sentry*", "IsEqual")
     // error CS0246: The type or namespace name '_NSZone' could not be found
     .RemoveMethod("Sentry*", "CopyWithZone")
-    // SentryEnvelope* is not whitelisted
-    .RemoveMethod("PrivateSentrySDKOnly", "CaptureEnvelope")
-    .RemoveMethod("PrivateSentrySDKOnly", "EnvelopeWithData")
-    .RemoveMethod("PrivateSentrySDKOnly", "StoreEnvelope")
-    // deprecated
-    .RemoveMethod("Sentry*", "CaptureUserFeedback")
-    // SentryAppStartMeasurement is not whitelisted
-    .RemoveDelegate("SentryOnAppStartMeasurementAvailable")
-    // deprecated
-    .RemoveDelegate("SentryUserFeedbackConfigurationBlock")
     // error CS0114: 'SentryXxx.Description' hides inherited member 'NSObject.Description'.
     .RemoveProperty("Sentry*", "Description")
-    // SentryAppStartMeasurement is not whitelisted
-    .RemoveProperty("PrivateSentrySDKOnly", "*AppStartMeasurement*")
-    // SentryStructuredLogAttribute is not whitelisted
-    .RemoveProperty("SentryLog", "Attributes")
-    // deprecated
-    .RemoveProperty("SentryOptions", "ConfigureUserFeedback")
+    // Option properties that reference SentryObjC* types the .NET SDK doesn't whitelist.
+    .RemoveProperty("SentryObjCOptions", "BeforeSendLog")
+    .RemoveProperty("SentryObjCOptions", "BeforeSendMetric")
+    .RemoveProperty("SentryObjCOptions", "ConfigureUserFeedback")
+    .RemoveProperty("SentryObjCOptions", "BeforeSendWithHint")
+    .RemoveProperty("SentryObjCOptions", "BeforeBreadcrumbWithHint")
+    .RemoveProperty("SentryObjCOptions", "ConfigureProfiling")
+    .RemoveProperty("SentryObjCOptions", "WebViewTracing")
+    // Experimental MetricKit options; bind SentryObjCMetricKitOptions too if .NET ever exposes MetricKit.
+    .RemoveProperty("SentryObjCExperimentalOptions", "Metrickit")
+    // SentryObjCSDK is both the public entry point and the hybrid-SDK gateway (via `internal`).
+    // Keep the public members the .NET SDK calls plus the `internal` accessor; drop the rest, whose
+    // signatures reference SentryObjC* types we don't whitelist.
+    .KeepMethods("SentryObjCSDK", "StartWithOptions", "ConfigureScope", "Crash")
+    .KeepProperties("SentryObjCSDK", "Internal", "CrashedLastRun")
+    // SentryObjCInternalApi: keep only the sub-APIs the .NET SDK uses.
+    .KeepProperties("SentryObjCInternalApi", "Sdk", "Profiling", "Debug", "Scope", "Serializer", "Replay")
+    .KeepMethods("SentryObjCInternalApi", "SetTrace", "IgnoreNextSignal")
+    .KeepMethods("SentryObjCInternalReplayApi", "Capture")
+    .KeepProperties("SentryObjCInternalReplayApi", "ReplayId")
     .KeepInterfaces(
-        "ISentryRRWebEvent",
-        "PrivateSentrySDKOnly",
-        "SentryAttachment",
-        "SentryBaggage",
-        "SentryBreadcrumb",
-        "SentryClient",
-        "SentryDebugImageProvider",
-        "SentryDebugMeta",
-        "SentryDsn",
-        "SentryEvent",
-        "SentryException",
-        "SentryExperimentalOptions",
-        "SentryFeedback",
-        "SentryFeedbackAPI",
-        "SentryFrame",
-        "SentryGeo",
-        "SentryHttpStatusCodeRange",
-        "SentryHub",
-        "SentryId",
-        "SentryLog",
-        "SentryLogger",
-        "SentryMeasurementUnit",
-        "SentryMeasurementUnitDuration",
-        "SentryMeasurementUnitFraction",
-        "SentryMeasurementUnitInformation",
-        "SentryMechanism",
-        "SentryMechanismMeta",
-        "SentryMessage",
-        "SentryNSError",
-        "SentryOptions",
-        "SentryProfileOptions",
-        "SentryRedactOptions",
-        "SentryReplayApi",
-        "SentryReplayBreadcrumbConverter",
-        "SentryReplayOptions",
-        "SentryRequest",
-        "SentryRRWebEvent",
-        "SentrySamplingContext",
-        "SentryScope",
-        "SentryScreenFrames",
-        "SentrySDK",
-        "SentrySerializable",
-        "SentrySpan",
-        "SentrySpanContext",
-        "SentrySpanId",
-        "SentryStacktrace",
-        "SentryThread",
-        "SentryTraceContext",
-        "SentryTraceHeader",
-        "SentryTransactionContext",
-        "SentryUser",
-        "SentryViewScreenshotOptions",
-        "SentryViewScreenshotProvider"
+        "SentryObjCAttachment",
+        "SentryObjCBreadcrumb",
+        "SentryObjCDebugMeta",
+        "SentryObjCEvent",
+        "SentryObjCException",
+        "SentryObjCExperimentalOptions",
+        "SentryObjCFrame",
+        "SentryObjCGeo",
+        "SentryObjCHttpStatusCodeRange",
+        "SentryObjCId",
+        "SentryObjCInternalApi",
+        "SentryObjCInternalDebugApi",
+        "SentryObjCInternalProfilingApi",
+        "SentryObjCInternalReplayApi",
+        "SentryObjCInternalScopeApi",
+        "SentryObjCInternalSdkApi",
+        "SentryObjCInternalSerializerApi",
+        "SentryObjCMeasurementUnit",
+        "SentryObjCMechanism",
+        "SentryObjCMechanismContext",
+        "SentryObjCMessage",
+        "SentryObjCNSError",
+        "SentryObjCOptions",
+        "SentryObjCReplayOptions",
+        "SentryObjCRequest",
+        "SentryObjCSamplingContext",
+        "SentryObjCScope",
+        "SentryObjCSDK",
+        "SentryObjCSpan",
+        "SentryObjCSpanContext",
+        "SentryObjCSpanId",
+        "SentryObjCStacktrace",
+        "SentryObjCThread",
+        "SentryObjCTraceContext",
+        "SentryObjCTraceHeader",
+        "SentryObjCTransactionContext",
+        "SentryObjCUser"
     )
-    // Rename and retarget the experimental options property
-    .RenameProperty("SentryOptions", "_swiftExperimentalOptions", "Experimental")
-    .ChangePropertyType("SentryOptions", "Experimental", "SentryExperimentalOptions");
+    // error CS0311: The type 'SentryXxx' cannot be used as type parameter 'TValue' in the generic type or method 'NSDictionary<TKey, TValue>'.
+    .ChangeGenericTypeArgument("NSDictionary", "Sentry*", "NSObject");
 
 var formatted = CodeFormatter.Format(nodes, new AdhocWorkspace());
 File.WriteAllText(args[0], formatted.ToFullString() + "\n");
@@ -174,6 +152,32 @@ internal static class FilterExtensions
             .OfType<InterfaceDeclarationSyntax>()
             .Where(node => !names.Any(name => node.Identifier.Matches(name)));
         return root.RemoveNodes(nodes, SyntaxRemoveOptions.KeepNoTrivia)!;
+    }
+
+    public static CompilationUnitSyntax MergeInterface(
+        this CompilationUnitSyntax root,
+        string from,
+        string into)
+    {
+        bool IsSource(InterfaceDeclarationSyntax node) =>
+            node.Identifier.Matches(from) && !node.Identifier.Matches(into);
+
+        // Move the members of every category interface matching `from` into the base interface `into`.
+        var members = root.DescendantNodes()
+            .OfType<InterfaceDeclarationSyntax>()
+            .Where(IsSource)
+            .SelectMany(node => node.Members)
+            .ToArray();
+
+        if (members.Length > 0)
+        {
+            root = root.ReplaceNodes(
+                root.DescendantNodes().OfType<InterfaceDeclarationSyntax>().Where(node => node.Identifier.Matches(into)),
+                (node, _) => node.AddMembers(members));
+        }
+
+        // Drop the now-empty category interfaces.
+        return root.RemoveByPredicate<InterfaceDeclarationSyntax>(IsSource);
     }
 
     public static CompilationUnitSyntax WithNamespace(
@@ -203,6 +207,13 @@ internal static class FilterExtensions
         return root.RemoveByPredicate<ClassDeclarationSyntax>(node => node.Identifier.Matches(name));
     }
 
+    public static CompilationUnitSyntax RemoveEnum(
+        this CompilationUnitSyntax root,
+        string name)
+    {
+        return root.RemoveByPredicate<EnumDeclarationSyntax>(node => node.Identifier.Matches(name));
+    }
+
     public static CompilationUnitSyntax RemoveDelegate(
         this CompilationUnitSyntax root,
         string name)
@@ -217,6 +228,19 @@ internal static class FilterExtensions
         return root
             .RemoveByPredicate<AttributeSyntax>(node => node.Name.Matches(name))
             .RemoveByPredicate<AttributeListSyntax>(node => node.Attributes.Count == 0);
+    }
+
+    public static CompilationUnitSyntax RemoveAttribute(
+        this CompilationUnitSyntax root,
+        string type,
+        string name,
+        string attribute)
+    {
+        return root.RemoveByPredicate<AttributeSyntax>(node =>
+            node.Name.Matches(attribute) &&
+            node.Parent?.Parent is MethodDeclarationSyntax method &&
+            method.Identifier.Matches(name) &&
+            method.HasParent(type));
     }
 
     public static CompilationUnitSyntax RemoveBaseType(
@@ -273,6 +297,42 @@ internal static class FilterExtensions
                 .OfType<DelegateDeclarationSyntax>()
                 .Where(node => node.Identifier.Matches(type) && !node.HasAttribute(attribute)));
         return root.ReplaceNodes(nodes, (node, _) => node.WithAttribute(attribute));
+    }
+
+    public static CompilationUnitSyntax WithAttribute(
+        this CompilationUnitSyntax root,
+        string type,
+        string name,
+        string attribute)
+    {
+        var nodes = root.DescendantNodes()
+            .OfType<MethodDeclarationSyntax>()
+            .Where(node => node.Identifier.Matches(name) && node.HasParent(type) && !node.HasAttribute(attribute));
+        return root.ReplaceNodes(nodes, (node, _) => node.WithAttribute(attribute));
+    }
+
+    public static CompilationUnitSyntax WithPropertyAttribute(
+        this CompilationUnitSyntax root,
+        string type,
+        string name,
+        string attribute)
+    {
+        var nodes = root.DescendantNodes()
+            .OfType<PropertyDeclarationSyntax>()
+            .Where(node => node.Identifier.Matches(name) && node.HasParent(type) && !node.HasAttribute(attribute));
+        return root.ReplaceNodes(nodes, (node, _) =>
+        {
+            var newAttr = SyntaxFactory.Attribute(SyntaxFactory.IdentifierName(attribute));
+            if (node.AttributeLists.Count > 0)
+            {
+                // Prepend into the first existing attribute list (e.g. [NullAllowed, Export(...)])
+                var first = node.AttributeLists[0];
+                var prepended = first.WithAttributes(
+                    SyntaxFactory.SeparatedList(new[] { newAttr }.Concat(first.Attributes)));
+                return node.WithAttributeLists(node.AttributeLists.Replace(first, prepended));
+            }
+            return (PropertyDeclarationSyntax)node.WithAttribute(attribute);
+        });
     }
 
     public static CompilationUnitSyntax AsInternal(
@@ -417,6 +477,22 @@ internal static class FilterExtensions
         return root.ReplaceNodes(nodes, (node, _) => node.WithType(SyntaxFactory.ParseTypeName(newType)));
     }
 
+    public static CompilationUnitSyntax ChangeGenericTypeArgument(
+        this CompilationUnitSyntax root,
+        string type,
+        string from,
+        string to)
+    {
+        var nodes = root.DescendantNodes()
+            .OfType<GenericNameSyntax>()
+            .Where(node => node.Identifier.Matches(type) && node.TypeArgumentList.Arguments.Any(arg => arg.Matches(from)));
+
+        return root.ReplaceNodes(nodes, (node, _) =>
+        {
+            var args = node.TypeArgumentList.Arguments.Select(arg => arg.Matches(from) ? SyntaxFactory.ParseTypeName(to) : arg);
+            return node.WithTypeArgumentList(node.TypeArgumentList.WithArguments(SyntaxFactory.SeparatedList(args)));
+        });
+    }
 }
 
 internal static class SyntaxNodeExtensions

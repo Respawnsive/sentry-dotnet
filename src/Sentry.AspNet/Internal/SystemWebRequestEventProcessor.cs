@@ -1,21 +1,21 @@
 using Sentry.Extensibility;
 using Sentry.Internal;
-using Sentry.Reflection;
+using Sentry.Internal.DataCollection;
 
 namespace Sentry.AspNet.Internal;
 
-internal class SystemWebRequestEventProcessor : ISentryEventProcessor
+internal class SystemWebRequestEventProcessor : ISentryEventProcessor, ISdkProcessor
 {
-    private static readonly SdkVersion SdkVersion =
-        typeof(SystemWebRequestEventProcessor).Assembly.GetNameAndVersion();
-
     private readonly SentryOptions _options;
     internal IRequestPayloadExtractor PayloadExtractor { get; }
 
     public SystemWebRequestEventProcessor(IRequestPayloadExtractor payloadExtractor, SentryOptions options)
     {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        PayloadExtractor = payloadExtractor ?? throw new ArgumentNullException(nameof(payloadExtractor));
+        ArgumentNullException.ThrowIfNull(payloadExtractor);
+        ArgumentNullException.ThrowIfNull(options);
+
+        _options = options;
+        PayloadExtractor = payloadExtractor;
     }
 
     public SentryEvent? Process(SentryEvent? @event)
@@ -38,13 +38,15 @@ internal class SystemWebRequestEventProcessor : ISentryEventProcessor
             return @event;
         }
 
+        var dataCollection = _options.DataCollectionResolver;
+
         @event.Request.Method = context.Request.HttpMethod;
-        @event.Request.Url = context.Request.Url.AbsoluteUri;
+        @event.Request.Url = context.Request.Url.GetLeftPart(UriPartial.Path);
 
         try
         {
-            // ReSharper disable once ConstantConditionalAccessQualifier
-            @event.Request.QueryString = context.Request.QueryString?.ToString();
+            @event.Request.QueryString = QueryStringFilter.Filter(
+                GetRawQueryString(context.Request.Unvalidated.RawUrl), dataCollection.UrlQueryParams);
         }
         catch (NullReferenceException)
         {
@@ -53,28 +55,37 @@ internal class SystemWebRequestEventProcessor : ISentryEventProcessor
             _options.LogDebug("Ignored NRE thrown on System.Web.HttpContext.Request.QueryString");
         }
 
-        foreach (var key in context.Request.Headers.AllKeys)
+        var headerBehavior = dataCollection.RequestHeaders;
+        var cookieBehavior = dataCollection.Cookies;
+        var collectsCookies = cookieBehavior.Mode != KeyValueCollectionMode.Off;
+        if (headerBehavior.Mode != KeyValueCollectionMode.Off)
         {
-            // Don't add cookies that might contain PII
-            if (!_options.SendDefaultPii && key is "Cookie")
+            foreach (var key in context.Request.Headers.AllKeys)
             {
-                continue;
-            }
+                if (!collectsCookies && key is "Cookie")
+                {
+                    continue;
+                }
 
-            @event.Request.Headers[key] = context.Request.Headers[key];
+                @event.Request.Headers[key] = SensitiveDataFilter.FilterHeaderValue(key, context.Request.Headers[key], headerBehavior);
+            }
         }
 
-        if (_options.SendDefaultPii)
+        if (collectsCookies && context.Request.GetFilteredCookies(cookieBehavior) is { Length: > 0 } cookies)
+        {
+            @event.Request.Cookies = CookieFilter.ToEventCookies(cookies);
+        }
+
+        if (dataCollection.UserInfo)
         {
             if (@event.User.Username == Environment.UserName)
             {
-                // if SendDefaultPii is true, Sentry SDK will send the current logged on user
-                // which doesn't make sense in a server apps
+                // The core SDK reports the logged-on OS user, which doesn't make sense in a server app
                 @event.User.Username = null;
             }
 
             @event.User.IpAddress ??= context.Request.UserHostAddress;
-            if (context.User.Identity is { } identity)
+            if (context.User?.Identity is { } identity)
             {
                 @event.User.Username = identity.Name;
                 @event.User.Other["IsAuthenticated"] = identity.IsAuthenticated.ToString();
@@ -90,16 +101,19 @@ internal class SystemWebRequestEventProcessor : ISentryEventProcessor
 
         @event.ServerName = Environment.MachineName;
 
-        var body = PayloadExtractor.ExtractPayload(new SystemWebHttpRequest(context.Request));
-        if (body != null)
+        if (dataCollection.IncomingRequestBody &&
+            PayloadExtractor.ExtractPayload(new SystemWebHttpRequest(context.Request)) is { } body)
         {
             @event.Request.Data = body;
         }
 
-        // Always set the SDK info
-        @event.Sdk.Name = "sentry.dotnet.aspnet";
-        @event.Sdk.Version = SdkVersion.Version;
-        @event.Sdk.AddPackage($"nuget:{SdkVersion.Name}", SdkVersion.Version);
         return @event;
+    }
+
+    // HttpRequest.QueryString.ToString() re-encodes the parameters, so read them from the raw URL.
+    private static string? GetRawQueryString(string rawUrl)
+    {
+        var queryStart = rawUrl.IndexOf('?');
+        return queryStart < 0 ? null : rawUrl[(queryStart + 1)..];
     }
 }

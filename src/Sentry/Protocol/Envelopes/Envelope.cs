@@ -2,7 +2,6 @@ using Sentry.Extensibility;
 using Sentry.Infrastructure;
 using Sentry.Internal;
 using Sentry.Internal.Extensions;
-using Sentry.Protocol.Metrics;
 
 namespace Sentry.Protocol.Envelopes;
 
@@ -11,6 +10,12 @@ namespace Sentry.Protocol.Envelopes;
 /// </summary>
 public sealed class Envelope : ISerializable, IDisposable
 {
+    /// <summary>
+    /// The envelope header is a single short JSON object.
+    /// Bounding the read stops us buffering a whole corrupt file into memory.
+    /// </summary>
+    internal const int MaxHeaderLineLength = 64 * 1024;
+
     // caches the event id from the header
     private SentryId? _eventId;
 
@@ -149,8 +154,10 @@ public sealed class Envelope : ISerializable, IDisposable
         {
             try
             {
-                await item.SerializeAsync(stream, logger, cancellationToken).ConfigureAwait(false);
-                await stream.WriteNewlineAsync(cancellationToken).ConfigureAwait(false);
+                if (await item.SerializeAsync(stream, logger, dropEmptyAttachment: true, cancellationToken).ConfigureAwait(false))
+                {
+                    await stream.WriteNewlineAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
             catch (Exception e)
             {
@@ -174,8 +181,10 @@ public sealed class Envelope : ISerializable, IDisposable
         {
             try
             {
-                item.Serialize(stream, logger);
-                stream.WriteNewline();
+                if (item.Serialize(stream, logger, dropEmptyAttachment: true))
+                {
+                    stream.WriteNewline();
+                }
             }
             catch (Exception e)
             {
@@ -225,9 +234,9 @@ public sealed class Envelope : ISerializable, IDisposable
     /// </summary>
     public static Envelope FromEvent(
         SentryEvent @event,
-        IDiagnosticLogger? logger = null,
         IReadOnlyCollection<SentryAttachment>? attachments = null,
-        SessionUpdate? sessionUpdate = null)
+        SessionUpdate? sessionUpdate = null,
+        IDiagnosticLogger? logger = null)
     {
         var eventId = @event.EventId;
         var header = CreateHeader(eventId, @event.DynamicSamplingContext);
@@ -265,6 +274,42 @@ public sealed class Envelope : ISerializable, IDisposable
     {
         try
         {
+            // Derived content types may provide a different stream implementation.
+            if (attachment.Content is ByteAttachmentContent byteAttachment &&
+                byteAttachment.GetType() == typeof(ByteAttachmentContent))
+            {
+                if (byteAttachment.Bytes.Length != 0)
+                {
+                    items.Add(EnvelopeItem.FromAttachment(attachment));
+                }
+                else
+                {
+                    logger?.LogWarning("Did not add '{0}' to envelope because the byte array was empty.",
+                        attachment.FileName);
+                }
+
+                return;
+            }
+
+            if (attachment.Content is FileAttachmentContent { DeleteOnClose: false } fileAttachment &&
+                fileAttachment.GetType() == typeof(FileAttachmentContent))
+            {
+                var item = EnvelopeItem.FromAttachment(attachment);
+                if (item.TryGetLength() != 0)
+                {
+                    items.Add(item);
+                }
+                else
+                {
+                    item.Dispose();
+
+                    logger?.LogWarning("Did not add '{0}' to envelope because the file was empty.",
+                        attachment.FileName);
+                }
+
+                return;
+            }
+
             // We pull the stream out here so we can length check
             // to avoid adding an invalid attachment
             var stream = attachment.Content.GetStream();
@@ -294,9 +339,9 @@ public sealed class Envelope : ISerializable, IDisposable
     /// </summary>
     public static Envelope FromFeedback(
         SentryEvent @event,
-        IDiagnosticLogger? logger = null,
         IReadOnlyCollection<SentryAttachment>? attachments = null,
-        SessionUpdate? sessionUpdate = null)
+        SessionUpdate? sessionUpdate = null,
+        IDiagnosticLogger? logger = null)
     {
         if (@event.Contexts.Feedback == null)
         {
@@ -313,13 +358,17 @@ public sealed class Envelope : ISerializable, IDisposable
 
         if (attachments is { Count: > 0 })
         {
-            if (attachments.Count > 1)
+            foreach (var attachment in attachments)
             {
-                logger?.LogWarning("Feedback can only contain one attachment. Discarding {0} additional attachments.",
-                    attachments.Count - 1);
-            }
+                // Safety check, in case the user forcefully added a null attachment.
+                if (attachment.IsNull())
+                {
+                    logger?.LogWarning("Encountered a null attachment.  Skipping.");
+                    continue;
+                }
 
-            AddEnvelopeItemFromAttachment(items, attachments.First(), logger);
+                AddEnvelopeItemFromAttachment(items, attachment, logger);
+            }
         }
 
         if (sessionUpdate is not null)
@@ -331,9 +380,12 @@ public sealed class Envelope : ISerializable, IDisposable
     }
 
     /// <summary>
-    /// Creates an envelope that contains a single transaction.
+    /// Creates an envelope that contains a single transaction and optional attachments.
     /// </summary>
-    public static Envelope FromTransaction(SentryTransaction transaction)
+    public static Envelope FromTransaction(
+        SentryTransaction transaction,
+        IReadOnlyCollection<SentryAttachment>? attachments = null,
+        IDiagnosticLogger? logger = null)
     {
         var eventId = transaction.EventId;
         var header = CreateHeader(eventId, transaction.DynamicSamplingContext);
@@ -354,36 +406,21 @@ public sealed class Envelope : ISerializable, IDisposable
             }
         }
 
-        return new Envelope(eventId, header, items);
-    }
-
-    /// <summary>
-    /// Creates an envelope that contains one or more <see cref="CodeLocations"/>
-    /// </summary>
-    internal static Envelope FromCodeLocations(CodeLocations codeLocations)
-    {
-        var header = DefaultHeader;
-
-        var items = new List<EnvelopeItem>(1);
-        items.Add(EnvelopeItem.FromCodeLocations(codeLocations));
-
-        return new Envelope(header, items);
-    }
-
-    /// <summary>
-    /// Creates an envelope that contains one or more Metrics
-    /// </summary>
-    internal static Envelope FromMetrics(IEnumerable<Metric> metrics)
-    {
-        var header = DefaultHeader;
-
-        List<EnvelopeItem> items = new();
-        foreach (var metric in metrics)
+        if (attachments is not null)
         {
-            items.Add(EnvelopeItem.FromMetric(metric));
+            foreach (var attachment in attachments)
+            {
+                if (attachment.IsNull())
+                {
+                    logger?.LogWarning("Encountered a null attachment.  Skipping.");
+                    continue;
+                }
+
+                AddEnvelopeItemFromAttachment(items, attachment, logger);
+            }
         }
 
-        return new Envelope(header, items);
+        return new Envelope(eventId, header, items);
     }
 
     /// <summary>
@@ -446,11 +483,23 @@ public sealed class Envelope : ISerializable, IDisposable
         return new Envelope(header, items);
     }
 
+    internal static Envelope FromMetric(TraceMetric metric)
+    {
+        var header = DefaultHeader;
+
+        var items = new[]
+        {
+            EnvelopeItem.FromMetric(metric),
+        };
+
+        return new Envelope(header, items);
+    }
+
     private static async Task<IReadOnlyDictionary<string, object?>> DeserializeHeaderAsync(
         Stream stream,
         CancellationToken cancellationToken = default)
     {
-        var buffer = await stream.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+        var buffer = await stream.ReadLineAsync(MaxHeaderLineLength, cancellationToken).ConfigureAwait(false);
 
         var header =
             Json.Parse(buffer, JsonExtensions.GetDictionaryOrNull)

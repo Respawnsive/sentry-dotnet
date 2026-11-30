@@ -732,7 +732,7 @@ public class EnvelopeTests
             "file.txt",
             null);
 
-        using var envelope = Envelope.FromEvent(@event, null, new[] { attachment });
+        using var envelope = Envelope.FromEvent(@event, new[] { attachment });
 
         using var stream = new MemoryStream();
 
@@ -751,6 +751,34 @@ public class EnvelopeTests
         envelopeRoundtrip.Items[1].Payload.Should().BeOfType<StreamSerializable>();
         envelopeRoundtrip.Items[1].TryGetLength().Should().BeNull();
         envelopeRoundtrip.Items[1].TryGetOrRecalculateLength().Should().Be(attachment.Content.GetStream().Length);
+    }
+
+    [Fact]
+    public void FromTransaction_WithNullAttachment_SkipsItAndLogsWarning()
+    {
+        // Arrange
+        var tracer = new TransactionTracer(DisabledHub.Instance, "name", "op");
+        var transaction = new SentryTransaction(tracer);
+
+        using var attachmentStream = new MemoryStream(new byte[] { 1, 2, 3 });
+        var validAttachment = new SentryAttachment(
+            AttachmentType.Default,
+            new StreamAttachmentContent(attachmentStream),
+            "file.txt",
+            null);
+
+        var attachments = new List<SentryAttachment> { null!, validAttachment };
+        var logger = new InMemoryDiagnosticLogger();
+
+        // Act
+        using var envelope = Envelope.FromTransaction(transaction, attachments, logger);
+
+        // Assert
+        // Only the transaction item and the single valid attachment - the null is skipped.
+        envelope.Items.Count(item => item.TryGetType() == "attachment").Should().Be(1);
+        logger.Entries.Should().ContainSingle(e =>
+            e.Level == SentryLevel.Warning &&
+            e.Message == "Encountered a null attachment.  Skipping.");
     }
 
     [Fact]
@@ -773,7 +801,7 @@ public class EnvelopeTests
 
         var sessionUpdate = new SentrySession("foo", "bar", "baz").CreateUpdate(false, DateTimeOffset.Now);
 
-        using var envelope = Envelope.FromEvent(@event, null, new[] { attachment }, sessionUpdate);
+        using var envelope = Envelope.FromEvent(@event, new[] { attachment }, sessionUpdate);
 
         using var stream = new MemoryStream();
 
@@ -845,7 +873,7 @@ public class EnvelopeTests
     }
 
     [Fact]
-    public void FromFeedback_MultipleAttachments_LogsWarning()
+    public void FromFeedback_MultipleAttachments_AddsAll()
     {
         // Arrange
         var feedback = new SentryFeedback(
@@ -864,23 +892,46 @@ public class EnvelopeTests
                 Feedback = feedback
             }
         };
-        var logger = Substitute.For<IDiagnosticLogger>();
-        logger.IsEnabled(Arg.Any<SentryLevel>()).Returns(true);
-
         List<SentryAttachment> attachments = [
             AttachmentHelper.FakeAttachment("file1.txt"), AttachmentHelper.FakeAttachment("file2.txt")
         ];
 
         // Act
-        using var envelope = Envelope.FromFeedback(evt, logger, attachments);
+        using var envelope = Envelope.FromFeedback(evt, attachments: attachments);
 
         // Assert
-        logger.Received(1).Log(
-            SentryLevel.Warning,
-            Arg.Is<string>(m => m.Contains("Feedback can only contain one attachment")),
-            null,
-            Arg.Any<object[]>());
-        envelope.Items.Should().ContainSingle(item => item.TryGetType() == EnvelopeItem.TypeValueAttachment);
+        envelope.Items.Count(item => item.TryGetType() == EnvelopeItem.TypeValueAttachment).Should().Be(2);
+    }
+
+    [Fact]
+    public void FromFeedback_NullAttachment_Skipped()
+    {
+        // Arrange
+        var feedback = new SentryFeedback(
+            "Everything is great!",
+            "foo@bar.com",
+            "Someone Nice",
+            "fake-replay-id",
+            "https://www.example.com",
+            SentryId.Create()
+        );
+        var evt = new SentryEvent
+        {
+            Level = SentryLevel.Info,
+            Contexts =
+            {
+                Feedback = feedback
+            }
+        };
+        List<SentryAttachment> attachments = [
+            null!, AttachmentHelper.FakeAttachment("file1.txt")
+        ];
+
+        // Act
+        using var envelope = Envelope.FromFeedback(evt, attachments: attachments);
+
+        // Assert
+        envelope.Items.Count(item => item.TryGetType() == EnvelopeItem.TypeValueAttachment).Should().Be(1);
     }
 
     [Fact]
@@ -934,6 +985,92 @@ public class EnvelopeTests
         // Act & assert
         await Assert.ThrowsAnyAsync<Exception>(
             async () => await Envelope.DeserializeAsync(input));
+    }
+
+    [Fact]
+    public async Task Deserialization_ItemLengthLongerThanStream_Throws()
+    {
+        // Arrange
+        using var input = """
+            {"event_id":"12c2d058d58442709aa2eca08bf20986"}
+            {"type":"event","length":1000000}
+            {"message":"hello"}
+
+            """.ToMemoryStream();
+
+        // Act & assert
+        await Assert.ThrowsAsync<InvalidDataException>(
+            async () => await Envelope.DeserializeAsync(input));
+    }
+
+    [Fact]
+    public async Task Deserialization_ItemLengthOverflowingInt_Throws()
+    {
+        // Arrange
+        using var input = """
+            {"event_id":"12c2d058d58442709aa2eca08bf20986"}
+            {"type":"event","length":3000000000}
+            {"message":"hello"}
+
+            """.ToMemoryStream();
+
+        // Act & assert
+        await Assert.ThrowsAsync<InvalidDataException>(
+            async () => await Envelope.DeserializeAsync(input));
+    }
+
+    [Fact]
+    public async Task Deserialization_NegativeItemLength_Throws()
+    {
+        // Arrange
+        using var input = """
+            {"event_id":"12c2d058d58442709aa2eca08bf20986"}
+            {"type":"event","length":-1}
+            {"message":"hello"}
+
+            """.ToMemoryStream();
+
+        // Act & assert
+        await Assert.ThrowsAsync<InvalidDataException>(
+            async () => await Envelope.DeserializeAsync(input));
+    }
+
+    [Fact]
+    public async Task Deserialization_ItemWithoutLengthOnOversizedStream_Throws()
+    {
+        // Arrange
+        var envelope = """
+            {"event_id":"12c2d058d58442709aa2eca08bf20986"}
+            {"type":"event"}
+            {"message":"hello"}
+
+            """;
+
+        using var input = new OversizedStream(Encoding.UTF8.GetBytes(envelope));
+
+        // Act & assert
+        await Assert.ThrowsAsync<InvalidDataException>(
+            async () => await Envelope.DeserializeAsync(input));
+    }
+
+    [Fact]
+    public async Task Deserialization_BufferedItemWithoutLength_Success()
+    {
+        // Arrange
+        var serialized = await Envelope.FromEvent(new SentryEvent())
+            .SerializeToStringAsync(_testOutputLogger, _fakeClock);
+
+        var lines = serialized.Split('\n');
+        lines[1] = """{"type":"event"}""";
+
+        using var input = string.Join("\n", lines).ToMemoryStream();
+
+        // Act
+        using var envelope = await Envelope.DeserializeAsync(input);
+
+        // Assert
+        envelope.Items.Should().HaveCount(1);
+        envelope.Items[0].TryGetType().Should().Be("event");
     }
 
     [Fact]
@@ -1085,5 +1222,15 @@ public class EnvelopeTests
         envelope.Items[0].Header["type"].Should().Be("attachment");
         envelope.Items[0].Header["filename"].Should().Be("test.txt");
         envelope.Items[0].Header["content_type"].Should().Be("text/plain");
+    }
+
+    private sealed class OversizedStream : MemoryStream
+    {
+        public OversizedStream(byte[] buffer)
+            : base(buffer)
+        {
+        }
+
+        public override long Length => 3_000_000_000;
     }
 }

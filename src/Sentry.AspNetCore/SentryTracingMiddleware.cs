@@ -1,8 +1,10 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
 using Sentry.AspNetCore.Extensions;
 using Sentry.Extensibility;
 using Sentry.Internal;
+using Sentry.Internal.DataCollection;
 using Sentry.Internal.OpenTelemetry;
 
 namespace Sentry.AspNetCore;
@@ -14,6 +16,7 @@ internal class SentryTracingMiddleware
 {
     private const string OperationName = "http.server";
     internal const string AspNetCoreOrigin = "auto.http.aspnetcore";
+    private const string UnlabeledTransactionName = "<unlabeled transaction>";
 
     private readonly RequestDelegate _next;
     private readonly Func<IHub> _getHub;
@@ -87,6 +90,16 @@ internal class SentryTracingMiddleware
                 transaction.TraceId);
 
             transaction?.SetExtra(OtelSemanticConventions.AttributeHttpRequestMethod, context.Request.Method);
+
+            if (transaction is { IsSampled: true } &&
+                _options.DataCollectionResolver.Cookies is { Mode: not KeyValueCollectionMode.Off } cookieBehavior)
+            {
+                var cookies = CookieFilter.FilterCookieHeaders(context.Request.Headers[HeaderNames.Cookie], cookieBehavior);
+                if (cookies.Length > 0)
+                {
+                    transaction.SetData(CookieFilter.RequestCookieAttribute, cookies);
+                }
+            }
 
             return transaction;
         }
@@ -178,15 +191,35 @@ internal class SentryTracingMiddleware
                 var status = SpanStatusConverter.FromHttpStatusCode(context.Response.StatusCode);
 
                 // If no Name was found for Transaction, then we don't have the route.
-                if (transaction.Name == string.Empty)
+                // Also, run this block if the caller has opted into always calling the TransactionNameProvider.
+                var customNameFailed = false;
+                var customName = new Lazy<string?>(() =>
+                {
+                    try
+                    {
+                        return context.TryGetCustomTransactionName();
+                    }
+                    catch (Exception e)
+                    {
+                        _options.LogError(e, "Failed to get the transaction name from the TransactionNameProvider.");
+                        customNameFailed = true;
+                        return null;
+                    }
+                }, LazyThreadSafetyMode.None);
+                var forceCustomName = _options.PreferTransactionNameProvider && customName.Value is not null;
+                if (transaction.Name == string.Empty || forceCustomName)
                 {
                     var method = context.Request.Method.ToUpperInvariant();
 
                     // If we've set a TransactionNameProvider, use that here
-                    var customTransactionName = context.TryGetCustomTransactionName();
-                    if (!string.IsNullOrEmpty(customTransactionName))
+                    if (customName.Value is { } customTransactionName)
                     {
                         transaction.Name = $"{method} {customTransactionName}";
+                        tracer.NameSource = TransactionNameSource.Custom;
+                    }
+                    else if (customNameFailed)
+                    {
+                        transaction.Name = UnlabeledTransactionName;
                         tracer.NameSource = TransactionNameSource.Custom;
                     }
                     else

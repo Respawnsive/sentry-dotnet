@@ -1,13 +1,14 @@
 using Microsoft.Extensions.Logging;
 using Sentry.Extensions.Logging;
 using Sentry.Maui.Internal;
+using Sentry.Reflection;
 
 namespace Sentry.Maui;
 
 /// <summary>
 /// Sentry MAUI integration options
 /// </summary>
-public class SentryMauiOptions : SentryLoggingOptions
+public class SentryMauiOptions : SentryHostOptions
 {
     /// <summary>
     /// Creates a new instance of <see cref="SentryMauiOptions"/>.
@@ -21,6 +22,7 @@ public class SentryMauiOptions : SentryLoggingOptions
         AutoSessionTracking = true;
         DetectStartupTime = StartupTimeDetectionMode.Fast;
         IsEnvironmentUser = false;
+        SetSdk(Constants.SdkName, typeof(SentryMauiOptions).Assembly.GetNameAndVersion());
 #if !PLATFORM_NEUTRAL
         CacheDirectoryPath = Microsoft.Maui.Storage.FileSystem.CacheDirectory;
 #endif
@@ -32,6 +34,19 @@ public class SentryMauiOptions : SentryLoggingOptions
         where TEventBinder : class, IMauiElementEventBinder
     {
         IntegrationEventBinders.Add(new MauiElementEventBinderRegistration<TEventBinder>());
+    }
+
+    /// <summary>
+    /// Whether the <see cref="ILogger"/> integration that <c>UseSentry</c> adds sends log entries to Sentry as structured logs.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <see langword="false"/>, including when the app also calls <c>AddSentry()</c> on its
+    /// <see cref="ILoggingBuilder"/>.
+    /// </remarks>
+    public bool EnableLogs
+    {
+        get => LogsEnabled;
+        set => LogsEnabled = value;
     }
 
     /// <summary>
@@ -76,11 +91,11 @@ public class SentryMauiOptions : SentryLoggingOptions
     /// </remarks>
     public bool AttachScreenshot { get; set; }
 
-    private Func<SentryEvent, SentryHint, bool>? _beforeCapture;
+    private Func<SentryEvent, SentryHint, bool>? _beforeScreenshotCapture;
     /// <summary>
     /// Action performed before attaching a screenshot
     /// </summary>
-    internal Func<SentryEvent, SentryHint, bool>? BeforeCaptureInternal => _beforeCapture;
+    internal Func<SentryEvent, SentryHint, bool>? BeforeScreenshotCaptureInternal => _beforeScreenshotCapture;
 
     /// <summary>
     /// Configures a callback function to be invoked before taking a screenshot
@@ -90,7 +105,7 @@ public class SentryMauiOptions : SentryLoggingOptions
     /// </remarks>
     /// <code>
     ///
-    ///options.SetBeforeCapture((@event, hint) =>
+    ///options.SetBeforeScreenshotCapture((@event, hint) =>
     ///{
     ///    // Return true to capture or false to prevent the capture
     ///    return true;
@@ -99,6 +114,6 @@ public class SentryMauiOptions : SentryLoggingOptions
     /// <param name="beforeCapture">Callback to be executed before taking a screenshot</param>
     public void SetBeforeScreenshotCapture(Func<SentryEvent, SentryHint, bool> beforeCapture)
     {
-        _beforeCapture = beforeCapture;
+        _beforeScreenshotCapture = beforeCapture;
     }
 }

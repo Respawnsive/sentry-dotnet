@@ -1,7 +1,5 @@
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
-using Microsoft.Extensions.Hosting;
 using Sentry.Extensibility;
 using Sentry.Extensions.Logging;
 
@@ -11,8 +9,21 @@ namespace Sentry.AspNetCore;
 /// An options class for the ASP.NET Core Sentry integration
 /// </summary>
 /// <inheritdoc />
-public class SentryAspNetCoreOptions : SentryLoggingOptions
+public class SentryAspNetCoreOptions : SentryHostOptions
 {
+    /// <summary>
+    /// Whether the <see cref="Microsoft.Extensions.Logging.ILogger"/> integration that <c>UseSentry</c> adds sends log entries to Sentry as structured logs.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <see langword="false"/>, including when the app also calls <c>AddSentry()</c> on its
+    /// <see cref="Microsoft.Extensions.Logging.ILoggingBuilder"/>.
+    /// </remarks>
+    public bool EnableLogs
+    {
+        get => LogsEnabled;
+        set => LogsEnabled = value;
+    }
+
     /// <summary>
     /// Gets or sets a value indicating whether [include System.Diagnostic.Activity data] to events.
     /// </summary>
@@ -29,8 +40,15 @@ public class SentryAspNetCoreOptions : SentryLoggingOptions
     /// <remarks>
     /// No truncation is done by the SDK.
     /// If the request body is larger than the accepted size, nothing is sent.
+    /// <para>
+    /// If you call <see cref="SentryOptions.ConfigureDataCollection"/>, request bodies are only collected when
+    /// <see cref="DataCollectionOptions.HttpBodies"/> includes <see cref="HttpBodyTypes.IncomingRequest"/>.
+    /// </para>
     /// </remarks>
     public RequestSize MaxRequestBodySize { get; set; }
+
+    internal bool CollectsRequestBody =>
+        MaxRequestBodySize != RequestSize.None && DataCollectionResolver.IncomingRequestBody;
 
     /// <summary>
     /// Flush on completed request
@@ -64,14 +82,17 @@ public class SentryAspNetCoreOptions : SentryLoggingOptions
     public TransactionNameProvider? TransactionNameProvider { get; set; }
 
     /// <summary>
-    /// Controls whether the casing of the standard (Production, Development and Staging) environment name supplied by <see cref="Microsoft.AspNetCore.Hosting.IHostingEnvironment" />
-    /// is adjusted when setting the Sentry environment. Defaults to true.
+    /// Controls whether <see cref="TransactionNameProvider"/> runs on every request, or only
+    /// when routing fails to resolve a template.
     /// </summary>
     /// <remarks>
-    /// The default .NET Core environment names include Production, Development and Staging (note Pascal casing), whereas Sentry prefers
-    /// to have its environment setting be all lower case.
+    /// When <c>false</c> (default), the provider is only invoked as a fallback for unresolved routes —
+    /// matching the legacy behaviour. When <c>true</c>, the provider is invoked for every request
+    /// after routing; a non-empty return value overrides the route-derived name. If the provider
+    /// returns <c>null</c> or <see cref="string.Empty"/>, the routed name is preserved (or the URL-path
+    /// fallback applies when no route was resolved).
     /// </remarks>
-    public bool AdjustStandardEnvironmentNameCasing { get; set; } = true;
+    public bool PreferTransactionNameProvider { get; set; }
 
     /// <summary>
     /// <para>
@@ -95,52 +116,6 @@ public class SentryAspNetCoreOptions : SentryLoggingOptions
     {
         // Don't report Environment.UserName as the user.
         IsEnvironmentUser = false;
-    }
-
-    internal void SetEnvironment(IWebHostEnvironment hostingEnvironment)
-    {
-        // Set environment from AspNetCore hosting environment name, if not set already
-        // Note: The SettingLocator will take care of the default behavior and assignment, which takes precedence.
-        //       We only need to do anything here if nothing was found by the locator.
-        if (SettingLocator.GetEnvironment(useDefaultIfNotFound: false) is not null)
-        {
-            return;
-        }
-
-        if (AdjustStandardEnvironmentNameCasing)
-        {
-            // NOTE: Sentry prefers to have its environment setting to be all lower case.
-            //       .NET Core sets the ENV variable to 'Production' (upper case P),
-            //       'Development' (upper case D) or 'Staging' (upper case S) which conflicts with
-            //       the Sentry recommendation. As such, we'll be kind and override those values,
-            //       here ... if applicable.
-            // Assumption: The Hosting Environment is always set.
-            //             If not set by a developer, then the framework will auto set it.
-            //             Alternatively, developers might set this to a CUSTOM value, which we
-            //             need to respect (especially the case-sensitivity).
-            //             REF: https://docs.microsoft.com/en-us/aspnet/core/fundamentals/environments
-
-            if (hostingEnvironment.IsProduction())
-            {
-                Environment = Internal.Constants.ProductionEnvironmentSetting;
-            }
-            else if (hostingEnvironment.IsStaging())
-            {
-                Environment = Internal.Constants.StagingEnvironmentSetting;
-            }
-            else if (hostingEnvironment.IsDevelopment())
-            {
-                Environment = Internal.Constants.DevelopmentEnvironmentSetting;
-            }
-            else
-            {
-                // Use the value set by the developer.
-                Environment = hostingEnvironment.EnvironmentName;
-            }
-        }
-        else
-        {
-            Environment = hostingEnvironment.EnvironmentName;
-        }
+        SetSdk(Constants.SdkName, SentryMiddleware.NameAndVersion);
     }
 }

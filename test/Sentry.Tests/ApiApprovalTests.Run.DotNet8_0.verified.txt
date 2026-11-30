@@ -9,6 +9,7 @@ namespace Sentry
         UnrealContext = 3,
         UnrealLogs = 4,
         ViewHierarchy = 5,
+        HeapDump = 6,
     }
     public class BaggageHeader
     {
@@ -51,6 +52,8 @@ namespace Sentry
         UnknownError = 1,
         DisabledHub = 2,
         EmptyMessage = 3,
+        DroppedByEventProcessor = 4,
+        DroppedByBeforeSendFeedback = 5,
     }
     public enum CheckInStatus
     {
@@ -65,6 +68,32 @@ namespace Sentry
         Managed = 0,
         ManagedBackgroundThread = 1,
         Native = 2,
+    }
+    [System.Diagnostics.CodeAnalysis.Experimental("SENTRY0001")]
+    public class DataCollectionOptions
+    {
+        public Sentry.KeyValueCollectionBehavior Cookies { get; set; }
+        public Sentry.DataCollectionOptions.GenAIOptions GenAI { get; }
+        public Sentry.DataCollectionOptions.GraphQLOptions GraphQL { get; }
+        public Sentry.HttpBodyTypes HttpBodies { get; set; }
+        public Sentry.DataCollectionOptions.HttpHeaderOptions HttpHeaders { get; }
+        public Sentry.KeyValueCollectionBehavior UrlQueryParams { get; set; }
+        public bool UserInfo { get; set; }
+        public sealed class GenAIOptions
+        {
+            public bool Inputs { get; set; }
+            public bool Outputs { get; set; }
+        }
+        public sealed class GraphQLOptions
+        {
+            public bool Document { get; set; }
+            public bool Variables { get; set; }
+        }
+        public sealed class HttpHeaderOptions
+        {
+            public Sentry.KeyValueCollectionBehavior Request { get; set; }
+            public Sentry.KeyValueCollectionBehavior Response { get; set; }
+        }
     }
     [System.Diagnostics.CodeAnalysis.Experimental("SENTRY0001")]
     public class Debouncer
@@ -107,6 +136,7 @@ namespace Sentry
     {
         public FileAttachmentContent(string filePath) { }
         public FileAttachmentContent(string filePath, bool readFileAsynchronously) { }
+        public FileAttachmentContent(string filePath, bool readFileAsynchronously, bool deleteOnClose) { }
         public System.IO.Stream GetStream() { }
     }
     public static class HasExtraExtensions
@@ -121,7 +151,19 @@ namespace Sentry
     public delegate bool HeapDumpTrigger(long usedMemory, long totalMemory);
     public static class HintTypes
     {
+        public const string Exception = "exception";
         public const string HttpResponseMessage = "http-response-message";
+    }
+    [System.Diagnostics.CodeAnalysis.Experimental("SENTRY0001")]
+    [System.Flags]
+    public enum HttpBodyTypes
+    {
+        None = 0,
+        IncomingRequest = 1,
+        OutgoingRequest = 2,
+        IncomingResponse = 4,
+        OutgoingResponse = 8,
+        All = 15,
     }
     public readonly struct HttpStatusCodeRange : System.IEquatable<Sentry.HttpStatusCodeRange>
     {
@@ -129,33 +171,40 @@ namespace Sentry
         public HttpStatusCodeRange(int start, int end) { }
         public int End { get; init; }
         public int Start { get; init; }
-        public bool Contains(int statusCode) { }
         public bool Contains(System.Net.HttpStatusCode statusCode) { }
-        public static Sentry.HttpStatusCodeRange op_Implicit(int statusCode) { }
+        public bool Contains(int statusCode) { }
         public static Sentry.HttpStatusCodeRange op_Implicit(System.Net.HttpStatusCode statusCode) { }
-        public static Sentry.HttpStatusCodeRange op_Implicit([System.Runtime.CompilerServices.TupleElementNames(new string[] {
-                "Start",
-                "End"})] System.ValueTuple<int, int> range) { }
         public static Sentry.HttpStatusCodeRange op_Implicit([System.Runtime.CompilerServices.TupleElementNames(new string[] {
                 "start",
                 "end"})] System.ValueTuple<System.Net.HttpStatusCode, System.Net.HttpStatusCode> range) { }
+        public static Sentry.HttpStatusCodeRange op_Implicit([System.Runtime.CompilerServices.TupleElementNames(new string[] {
+                "Start",
+                "End"})] System.ValueTuple<int, int> range) { }
+        public static Sentry.HttpStatusCodeRange op_Implicit(int statusCode) { }
     }
     public static class HubExtensions
     {
         public static void AddBreadcrumb(this Sentry.IHub hub, Sentry.Breadcrumb breadcrumb, Sentry.SentryHint? hint = null) { }
         public static void AddBreadcrumb(this Sentry.IHub hub, string message, string? category = null, string? type = null, System.Collections.Generic.IDictionary<string, string>? data = null, Sentry.BreadcrumbLevel level = 0) { }
         public static void AddBreadcrumb(this Sentry.IHub hub, Sentry.Infrastructure.ISystemClock? clock, string message, string? category = null, string? type = null, System.Collections.Generic.IDictionary<string, string>? data = null, Sentry.BreadcrumbLevel level = 0) { }
+        public static void AddBreadcrumb(this Sentry.IHub hub, Sentry.Infrastructure.ISystemClock? clock, string message, string? category, string? type, System.Collections.Generic.IDictionary<string, string>? data, Sentry.BreadcrumbLevel level, Sentry.SentryHint? hint) { }
         public static Sentry.SentryId CaptureException(this Sentry.IHub hub, System.Exception ex, System.Action<Sentry.Scope> configureScope) { }
+        public static Sentry.SentryId CaptureException(this Sentry.IHub hub, System.Exception ex, bool handled, bool terminal, System.Action<Sentry.Scope> configureScope) { }
         public static Sentry.SentryId CaptureFeedback(this Sentry.IHub hub, Sentry.SentryFeedback feedback, System.Action<Sentry.Scope> configureScope, Sentry.SentryHint? hint = null) { }
         public static Sentry.SentryId CaptureMessage(this Sentry.IHub hub, string message, System.Action<Sentry.Scope> configureScope, Sentry.SentryLevel level = 1) { }
         public static void LockScope(this Sentry.IHub hub) { }
         public static System.IDisposable PushAndLockScope(this Sentry.IHub hub) { }
+        public static Sentry.SentryId RecordTransaction(this Sentry.IHub hub, string name, string operation, System.DateTimeOffset startTimestamp, System.TimeSpan duration, Sentry.SentryId? traceId = default, Sentry.SpanId? spanId = default, Sentry.SpanId? parentSpanId = default, System.Action<Sentry.ITransactionRecorder>? configure = null) { }
         public static Sentry.ISpan StartSpan(this Sentry.IHub hub, string operation, string description) { }
         public static Sentry.ITransactionTracer StartTransaction(this Sentry.IHub hub, Sentry.ITransactionContext context) { }
         public static Sentry.ITransactionTracer StartTransaction(this Sentry.IHub hub, string name, string operation) { }
         public static Sentry.ITransactionTracer StartTransaction(this Sentry.IHub hub, string name, string operation, Sentry.SentryTraceHeader traceHeader) { }
         public static Sentry.ITransactionTracer StartTransaction(this Sentry.IHub hub, string name, string operation, string? description) { }
         public static void UnlockScope(this Sentry.IHub hub) { }
+        public static void WithMonitor(this Sentry.IHub hub, string monitorSlug, System.Action job, System.Action<Sentry.SentryMonitorOptions>? configureMonitorOptions = null) { }
+        public static T WithMonitor<T>(this Sentry.IHub hub, string monitorSlug, System.Func<T> job, System.Action<Sentry.SentryMonitorOptions>? configureMonitorOptions = null) { }
+        public static System.Threading.Tasks.Task WithMonitorAsync(this Sentry.IHub hub, string monitorSlug, System.Func<System.Threading.Tasks.Task> job, System.Action<Sentry.SentryMonitorOptions>? configureMonitorOptions = null) { }
+        public static System.Threading.Tasks.Task<T> WithMonitorAsync<T>(this Sentry.IHub hub, string monitorSlug, System.Func<System.Threading.Tasks.Task<T>> job, System.Action<Sentry.SentryMonitorOptions>? configureMonitorOptions = null) { }
     }
     public interface IAttachmentContent
     {
@@ -165,11 +214,9 @@ namespace Sentry
     {
         System.Collections.Generic.IReadOnlyCollection<Sentry.Breadcrumb> Breadcrumbs { get; }
         Sentry.SentryContexts Contexts { get; set; }
-        string? Distribution { get; set; }
         string? Environment { get; set; }
         System.Collections.Generic.IReadOnlyList<string> Fingerprint { get; set; }
         Sentry.SentryLevel? Level { get; set; }
-        string? Release { get; set; }
         Sentry.SentryRequest Request { get; set; }
         Sentry.SdkVersion Sdk { get; }
         string? TransactionName { get; set; }
@@ -197,6 +244,7 @@ namespace Sentry
         bool IsSessionActive { get; }
         Sentry.SentryId LastEventId { get; }
         Sentry.SentryStructuredLogger Logger { get; }
+        Sentry.SentryMetricEmitter Metrics { get; }
         void BindException(System.Exception exception, Sentry.ISpan span);
         Sentry.SentryId CaptureEvent(Sentry.SentryEvent evt, System.Action<Sentry.Scope> configureScope);
         Sentry.SentryId CaptureEvent(Sentry.SentryEvent evt, Sentry.SentryHint? hint, System.Action<Sentry.Scope> configureScope);
@@ -215,7 +263,10 @@ namespace Sentry
     }
     public interface IScopeObserver
     {
+        void AddAttachment(Sentry.SentryAttachment attachment);
         void AddBreadcrumb(Sentry.Breadcrumb breadcrumb);
+        void ClearAttachments();
+        void SetEnvironment(string? environment);
         void SetExtra(string key, object? value);
         void SetTag(string key, string value);
         void SetTrace(Sentry.SentryId traceId, Sentry.SpanId parentSpanId);
@@ -289,6 +340,15 @@ namespace Sentry
         Sentry.SentryTraceHeader GetTraceHeader();
         void SetMeasurement(string name, Sentry.Protocol.Measurement measurement);
     }
+    public interface ISpanRecorder
+    {
+        string? Description { get; set; }
+        Sentry.SpanId SpanId { get; }
+        Sentry.SpanStatus? Status { get; set; }
+        Sentry.ISpanRecorder RecordSpan(string operation, System.DateTimeOffset startTimestamp, System.TimeSpan duration, Sentry.SpanId? spanId = default, System.Action<Sentry.ISpanRecorder>? configure = null);
+        void SetData(string key, object? value);
+        void SetTag(string key, string value);
+    }
     public interface ITransactionContext : Sentry.Protocol.ITraceContext
     {
         bool? IsParentSampled { get; }
@@ -297,7 +357,16 @@ namespace Sentry
     }
     public interface ITransactionData : Sentry.IEventLike, Sentry.IHasData, Sentry.IHasExtra, Sentry.IHasTags, Sentry.ISpanData, Sentry.ITransactionContext, Sentry.Protocol.ITraceContext
     {
+        string? Distribution { get; set; }
         string? Platform { get; set; }
+        string? Release { get; set; }
+    }
+    public interface ITransactionRecorder : Sentry.ISpanRecorder
+    {
+        string? Environment { get; set; }
+        string? Release { get; set; }
+        Sentry.SentryId TraceId { get; }
+        void ConfigureScope(System.Action<Sentry.Scope> configureScope);
     }
     public interface ITransactionTracer : Sentry.IEventLike, Sentry.IHasData, Sentry.IHasExtra, Sentry.IHasTags, Sentry.ISpan, Sentry.ISpanData, Sentry.ITransactionContext, Sentry.ITransactionData, Sentry.Protocol.ITraceContext, System.IDisposable
     {
@@ -317,6 +386,23 @@ namespace Sentry
     {
         Sentry = 0,
         OpenTelemetry = 1,
+    }
+    [System.Diagnostics.CodeAnalysis.Experimental("SENTRY0001")]
+    public sealed class KeyValueCollectionBehavior
+    {
+        public Sentry.KeyValueCollectionMode Mode { get; }
+        public System.Collections.Generic.IReadOnlyList<string> Terms { get; }
+        public static Sentry.KeyValueCollectionBehavior Off { get; }
+        public static Sentry.KeyValueCollectionBehavior AllowList(params string[] terms) { }
+        public static Sentry.KeyValueCollectionBehavior DenyList(params string[] additionalTerms) { }
+        public static Sentry.KeyValueCollectionBehavior op_Implicit(bool collect) { }
+    }
+    [System.Diagnostics.CodeAnalysis.Experimental("SENTRY0001")]
+    public enum KeyValueCollectionMode
+    {
+        Off = 0,
+        DenyList = 1,
+        AllowList = 2,
     }
     public readonly struct MeasurementUnit : System.IEquatable<Sentry.MeasurementUnit>
     {
@@ -377,12 +463,10 @@ namespace Sentry
         public System.Collections.Generic.IReadOnlyCollection<Sentry.SentryAttachment> Attachments { get; }
         public System.Collections.Generic.IReadOnlyCollection<Sentry.Breadcrumb> Breadcrumbs { get; }
         public Sentry.SentryContexts Contexts { get; set; }
-        public string? Distribution { get; set; }
         public string? Environment { get; set; }
         public System.Collections.Generic.IReadOnlyDictionary<string, object?> Extra { get; }
         public System.Collections.Generic.IReadOnlyList<string> Fingerprint { get; set; }
         public Sentry.SentryLevel? Level { get; set; }
-        public string? Release { get; set; }
         public Sentry.SentryRequest Request { get; set; }
         public Sentry.SdkVersion Sdk { get; }
         public Sentry.ISpan? Span { get; set; }
@@ -392,8 +476,8 @@ namespace Sentry
         public Sentry.SentryUser User { get; set; }
         public void AddAttachment(Sentry.SentryAttachment attachment) { }
         public void AddAttachment(string filePath, Sentry.AttachmentType type = 0, string? contentType = null) { }
-        public void AddAttachment(byte[] data, string fileName, Sentry.AttachmentType type = 0, string? contentType = null) { }
         public void AddAttachment(System.IO.Stream stream, string fileName, Sentry.AttachmentType type = 0, string? contentType = null) { }
+        public void AddAttachment(byte[] data, string fileName, Sentry.AttachmentType type = 0, string? contentType = null) { }
         public void AddBreadcrumb(Sentry.Breadcrumb breadcrumb) { }
         public void AddBreadcrumb(Sentry.Breadcrumb breadcrumb, Sentry.SentryHint hint) { }
         public void AddEventProcessor(Sentry.Extensibility.ISentryEventProcessor processor) { }
@@ -433,6 +517,8 @@ namespace Sentry
     public class SentryAttachment
     {
         public SentryAttachment(Sentry.AttachmentType type, Sentry.IAttachmentContent content, string fileName, string? contentType) { }
+        public SentryAttachment(Sentry.AttachmentType type, Sentry.IAttachmentContent content, string fileName, string? contentType, bool addToTransactions) { }
+        public bool AddToTransactions { get; }
         public Sentry.IAttachmentContent Content { get; }
         public string? ContentType { get; }
         public string FileName { get; }
@@ -466,14 +552,13 @@ namespace Sentry
     public static class SentryClientExtensions
     {
         public static Sentry.SentryId CaptureException(this Sentry.ISentryClient client, System.Exception ex) { }
+        public static Sentry.SentryId CaptureException(this Sentry.ISentryClient client, System.Exception ex, bool handled, bool terminal = false) { }
         public static Sentry.SentryId CaptureFeedback(this Sentry.ISentryClient client, Sentry.SentryFeedback feedback, Sentry.Scope? scope = null, Sentry.SentryHint? hint = null) { }
         public static Sentry.SentryId CaptureFeedback(this Sentry.ISentryClient client, string message, string? contactEmail = null, string? name = null, string? replayId = null, string? url = null, Sentry.SentryId? associatedEventId = default, Sentry.Scope? scope = null, Sentry.SentryHint? hint = null) { }
         public static Sentry.SentryId CaptureMessage(this Sentry.ISentryClient client, string message, Sentry.SentryLevel level = 1) { }
         public static void Flush(this Sentry.ISentryClient client) { }
         public static void Flush(this Sentry.ISentryClient client, System.TimeSpan timeout) { }
         public static System.Threading.Tasks.Task FlushAsync(this Sentry.ISentryClient client) { }
-        [System.Obsolete("WARNING: This method is meant for internal usage only")]
-        public static Sentry.SentryOptions? GetInternalSentryOptions(this Sentry.ISentryClient clientOrHub) { }
     }
     public static class SentryConstants
     {
@@ -548,6 +633,11 @@ namespace Sentry
         public void WriteTo(System.Text.Json.Utf8JsonWriter writer, Sentry.Extensibility.IDiagnosticLogger? logger) { }
         public static Sentry.SentryEvent FromJson(System.Text.Json.JsonElement json) { }
     }
+    public static class SentryEventExtensions
+    {
+        public static bool IsFromTerminalException(this Sentry.SentryEvent @event) { }
+        public static bool IsFromUnhandledException(this Sentry.SentryEvent @event) { }
+    }
     public sealed class SentryFeedback : Sentry.ISentryJsonSerializable
     {
         public SentryFeedback(string message, string? contactEmail = null, string? name = null, string? replayId = null, string? url = null, Sentry.SentryId? associatedEventId = default) { }
@@ -617,20 +707,15 @@ namespace Sentry
         Fatal = 4,
     }
     [System.Diagnostics.DebuggerDisplay("SentryLog \\{ Level = {Level}, Message = \'{Message}\' \\}")]
-    [System.Runtime.CompilerServices.RequiredMember]
     public sealed class SentryLog
     {
-        [System.Runtime.CompilerServices.RequiredMember]
-        public Sentry.SentryLogLevel Level { get; init; }
-        [System.Runtime.CompilerServices.RequiredMember]
-        public string Message { get; init; }
+        public required Sentry.SentryLogLevel Level { get; init; }
+        public required string Message { get; init; }
         public System.Collections.Immutable.ImmutableArray<System.Collections.Generic.KeyValuePair<string, object>> Parameters { get; init; }
         public Sentry.SpanId? SpanId { get; init; }
         public string? Template { get; init; }
-        [System.Runtime.CompilerServices.RequiredMember]
-        public System.DateTimeOffset Timestamp { get; init; }
-        [System.Runtime.CompilerServices.RequiredMember]
-        public Sentry.SentryId TraceId { get; init; }
+        public required System.DateTimeOffset Timestamp { get; init; }
+        public required Sentry.SentryId TraceId { get; init; }
         public void SetAttribute(string key, object value) { }
         public bool TryGetAttribute(string key, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out object? value) { }
     }
@@ -663,6 +748,103 @@ namespace Sentry
         protected abstract Sentry.ISpan? ProcessRequest(System.Net.Http.HttpRequestMessage request, string method, string url);
         protected override System.Net.Http.HttpResponseMessage Send(System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellationToken) { }
         protected override System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellationToken) { }
+    }
+    [System.Diagnostics.DebuggerDisplay("SentryMetric \\{ Type = {Type}, Name = \'{Name}\', Value = {Value} \\}")]
+    public abstract class SentryMetric
+    {
+        public required string Name { get; init; }
+        public Sentry.SpanId? SpanId { get; init; }
+        public required System.DateTimeOffset Timestamp { get; init; }
+        public required Sentry.SentryId TraceId { get; init; }
+        public required Sentry.SentryMetricType Type { get; init; }
+        public string? Unit { get; init; }
+        public void SetAttribute<TAttribute>(string key, TAttribute value)
+            where TAttribute :  notnull { }
+        public bool TryGetAttribute<TAttribute>(string key, [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out TAttribute value) { }
+        public abstract bool TryGetValue<TValue>(out TValue value)
+            where TValue :  struct;
+    }
+    public abstract class SentryMetricEmitter
+    {
+        public void EmitCounter<T>(string name, T value)
+            where T :  struct { }
+        public void EmitCounter<T>(string name, T value, Sentry.Scope? scope)
+            where T :  struct { }
+        public void EmitCounter<T>(string name, T value, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, object>>? attributes, Sentry.Scope? scope = null)
+            where T :  struct { }
+        public void EmitCounter<T>(string name, T value, System.ReadOnlySpan<System.Collections.Generic.KeyValuePair<string, object>> attributes, Sentry.Scope? scope = null)
+            where T :  struct { }
+        public void EmitDistribution<T>(string name, T value)
+            where T :  struct { }
+        public void EmitDistribution<T>(string name, T value, Sentry.MeasurementUnit unit)
+            where T :  struct { }
+        public void EmitDistribution<T>(string name, T value, Sentry.Scope? scope)
+            where T :  struct { }
+        [System.Obsolete("Custom units may be supported in the future. The String-based overloads are for f" +
+            "orward compatibility. The MeasurementUnit-based overloads are currently preferre" +
+            "d.")]
+        public void EmitDistribution<T>(string name, T value, string? unit)
+            where T :  struct { }
+        public void EmitDistribution<T>(string name, T value, Sentry.MeasurementUnit unit, Sentry.Scope? scope)
+            where T :  struct { }
+        [System.Obsolete("Custom units may be supported in the future. The String-based overloads are for f" +
+            "orward compatibility. The MeasurementUnit-based overloads are currently preferre" +
+            "d.")]
+        public void EmitDistribution<T>(string name, T value, string? unit, Sentry.Scope? scope)
+            where T :  struct { }
+        public void EmitDistribution<T>(string name, T value, Sentry.MeasurementUnit unit, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, object>>? attributes, Sentry.Scope? scope = null)
+            where T :  struct { }
+        public void EmitDistribution<T>(string name, T value, Sentry.MeasurementUnit unit, System.ReadOnlySpan<System.Collections.Generic.KeyValuePair<string, object>> attributes, Sentry.Scope? scope = null)
+            where T :  struct { }
+        [System.Obsolete("Custom units may be supported in the future. The String-based overloads are for f" +
+            "orward compatibility. The MeasurementUnit-based overloads are currently preferre" +
+            "d.")]
+        public void EmitDistribution<T>(string name, T value, string? unit, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, object>>? attributes, Sentry.Scope? scope = null)
+            where T :  struct { }
+        [System.Obsolete("Custom units may be supported in the future. The String-based overloads are for f" +
+            "orward compatibility. The MeasurementUnit-based overloads are currently preferre" +
+            "d.")]
+        public void EmitDistribution<T>(string name, T value, string? unit, System.ReadOnlySpan<System.Collections.Generic.KeyValuePair<string, object>> attributes, Sentry.Scope? scope = null)
+            where T :  struct { }
+        public void EmitGauge<T>(string name, T value)
+            where T :  struct { }
+        public void EmitGauge<T>(string name, T value, Sentry.MeasurementUnit unit)
+            where T :  struct { }
+        public void EmitGauge<T>(string name, T value, Sentry.Scope? scope)
+            where T :  struct { }
+        [System.Obsolete("Custom units may be supported in the future. The String-based overloads are for f" +
+            "orward compatibility. The MeasurementUnit-based overloads are currently preferre" +
+            "d.")]
+        public void EmitGauge<T>(string name, T value, string? unit)
+            where T :  struct { }
+        public void EmitGauge<T>(string name, T value, Sentry.MeasurementUnit unit, Sentry.Scope? scope)
+            where T :  struct { }
+        [System.Obsolete("Custom units may be supported in the future. The String-based overloads are for f" +
+            "orward compatibility. The MeasurementUnit-based overloads are currently preferre" +
+            "d.")]
+        public void EmitGauge<T>(string name, T value, string? unit, Sentry.Scope? scope)
+            where T :  struct { }
+        public void EmitGauge<T>(string name, T value, Sentry.MeasurementUnit unit, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, object>>? attributes, Sentry.Scope? scope = null)
+            where T :  struct { }
+        public void EmitGauge<T>(string name, T value, Sentry.MeasurementUnit unit, System.ReadOnlySpan<System.Collections.Generic.KeyValuePair<string, object>> attributes, Sentry.Scope? scope = null)
+            where T :  struct { }
+        [System.Obsolete("Custom units may be supported in the future. The String-based overloads are for f" +
+            "orward compatibility. The MeasurementUnit-based overloads are currently preferre" +
+            "d.")]
+        public void EmitGauge<T>(string name, T value, string? unit, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string, object>>? attributes, Sentry.Scope? scope = null)
+            where T :  struct { }
+        [System.Obsolete("Custom units may be supported in the future. The String-based overloads are for f" +
+            "orward compatibility. The MeasurementUnit-based overloads are currently preferre" +
+            "d.")]
+        public void EmitGauge<T>(string name, T value, string? unit, System.ReadOnlySpan<System.Collections.Generic.KeyValuePair<string, object>> attributes, Sentry.Scope? scope = null)
+            where T :  struct { }
+        protected abstract void Flush();
+    }
+    public enum SentryMetricType
+    {
+        Counter = 0,
+        Gauge = 1,
+        Distribution = 2,
     }
     public enum SentryMonitorInterval
     {
@@ -697,7 +879,6 @@ namespace Sentry
         public string? CacheDirectoryPath { get; set; }
         public bool CaptureFailedRequests { get; set; }
         public System.Action<System.Net.Http.HttpClient>? ConfigureClient { get; set; }
-        public System.Func<bool>? CrashedLastRun { get; set; }
         public System.Func<System.Net.Http.HttpMessageHandler>? CreateHttpMessageHandler { get; set; }
         public bool Debug { get; set; }
         public System.Net.DecompressionMethods DecompressionMethods { get; set; }
@@ -711,14 +892,14 @@ namespace Sentry
         public string? Distribution { get; set; }
         public string? Dsn { get; set; }
         public bool EnableBackpressureHandling { get; set; }
-        public bool EnableLogs { get; set; }
-        public bool EnableScopeSync { get; set; }
+        protected bool EnableScopeSync { get; set; }
         public bool EnableSpotlight { get; set; }
         public string? Environment { get; set; }
         public System.Collections.Generic.IList<Sentry.HttpStatusCodeRange> FailedRequestStatusCodes { get; set; }
         public System.Collections.Generic.IList<Sentry.StringOrRegex> FailedRequestTargets { get; set; }
         public System.TimeSpan FlushTimeout { get; set; }
         public System.Net.IWebProxy? HttpProxy { get; set; }
+        public System.Collections.Generic.IList<Sentry.StringOrRegex> IgnoreTransactions { get; set; }
         public System.TimeSpan InitCacheFlushTimeout { get; set; }
         public bool IsEnvironmentUser { get; set; }
         public bool IsGlobalModeEnabled { get; set; }
@@ -728,6 +909,7 @@ namespace Sentry
         public int MaxCacheItems { get; set; }
         public int MaxQueueItems { get; set; }
         public Sentry.Extensibility.INetworkStatusListener? NetworkStatusListener { get; set; }
+        public string? OrgId { get; set; }
         public double? ProfilesSampleRate { get; set; }
         public bool PropagateTraceparent { get; set; }
         public string? Release { get; set; }
@@ -735,7 +917,7 @@ namespace Sentry
         public bool RequestBodyCompressionBuffered { get; set; }
         public System.IO.Compression.CompressionLevel RequestBodyCompressionLevel { get; set; }
         public float? SampleRate { get; set; }
-        public Sentry.IScopeObserver? ScopeObserver { get; set; }
+        protected Sentry.IScopeObserver? ScopeObserver { get; set; }
         public bool SendClientReports { get; set; }
         public bool SendDefaultPii { get; set; }
         public Sentry.ISentryScopeStateProcessor SentryScopeStateProcessor { get; set; }
@@ -743,7 +925,9 @@ namespace Sentry
         public System.TimeSpan ShutdownTimeout { get; set; }
         public string SpotlightUrl { get; set; }
         public Sentry.StackTraceMode StackTraceMode { get; set; }
+        public bool StrictTraceContinuation { get; set; }
         public System.Collections.Generic.IList<Sentry.StringOrRegex> TagFilters { get; set; }
+        public System.Collections.Generic.IList<Sentry.HttpStatusCodeRange> TraceIgnoreStatusCodes { get; set; }
         public System.Collections.Generic.IList<Sentry.StringOrRegex> TracePropagationTargets { get; set; }
         public double? TracesSampleRate { get; set; }
         public System.Func<Sentry.TransactionSamplingContext, double?>? TracesSampler { get; set; }
@@ -758,11 +942,11 @@ namespace Sentry
         public void AddExceptionProcessor(Sentry.Extensibility.ISentryEventExceptionProcessor processor) { }
         public void AddExceptionProcessorProvider(System.Func<System.Collections.Generic.IEnumerable<Sentry.Extensibility.ISentryEventExceptionProcessor>> processorProvider) { }
         public void AddExceptionProcessors(System.Collections.Generic.IEnumerable<Sentry.Extensibility.ISentryEventExceptionProcessor> processors) { }
-        public void AddInAppExclude(string prefix) { }
         public void AddInAppExclude(System.Text.RegularExpressions.Regex regex) { }
+        public void AddInAppExclude(string prefix) { }
         public void AddInAppExcludeRegex(string pattern) { }
-        public void AddInAppInclude(string prefix) { }
         public void AddInAppInclude(System.Text.RegularExpressions.Regex regex) { }
+        public void AddInAppInclude(string prefix) { }
         public void AddInAppIncludeRegex(string pattern) { }
         public void AddIntegration(Sentry.Integrations.ISdkIntegration integration) { }
         public void AddJsonConverter(System.Text.Json.Serialization.JsonConverter converter) { }
@@ -771,7 +955,8 @@ namespace Sentry
         public void AddTransactionProcessor(Sentry.Extensibility.ISentryTransactionProcessor processor) { }
         public void AddTransactionProcessorProvider(System.Func<System.Collections.Generic.IEnumerable<Sentry.Extensibility.ISentryTransactionProcessor>> processorProvider) { }
         public void AddTransactionProcessors(System.Collections.Generic.IEnumerable<Sentry.Extensibility.ISentryTransactionProcessor> processors) { }
-        public void ApplyDefaultTags(Sentry.IHasTags hasTags) { }
+        [System.Diagnostics.CodeAnalysis.Experimental("SENTRY0001")]
+        public void ConfigureDataCollection(System.Action<Sentry.DataCollectionOptions> configure) { }
         public void DisableAppDomainProcessExitFlush() { }
         public void DisableAppDomainUnhandledExceptionCapture() { }
         public void DisableDiagnosticSourceIntegration() { }
@@ -798,7 +983,10 @@ namespace Sentry
         public void SetBeforeBreadcrumb(System.Func<Sentry.Breadcrumb, Sentry.SentryHint, Sentry.Breadcrumb?> beforeBreadcrumb) { }
         public void SetBeforeSend(System.Func<Sentry.SentryEvent, Sentry.SentryEvent?> beforeSend) { }
         public void SetBeforeSend(System.Func<Sentry.SentryEvent, Sentry.SentryHint, Sentry.SentryEvent?> beforeSend) { }
+        public void SetBeforeSendFeedback(System.Func<Sentry.SentryEvent, Sentry.SentryEvent?> beforeSendFeedback) { }
+        public void SetBeforeSendFeedback(System.Func<Sentry.SentryEvent, Sentry.SentryHint, Sentry.SentryEvent?> beforeSendFeedback) { }
         public void SetBeforeSendLog(System.Func<Sentry.SentryLog, Sentry.SentryLog?> beforeSendLog) { }
+        public void SetBeforeSendMetric(System.Func<Sentry.SentryMetric, Sentry.SentryMetric?> beforeSendMetric) { }
         public void SetBeforeSendTransaction(System.Func<Sentry.SentryTransaction, Sentry.SentryTransaction?> beforeSendTransaction) { }
         public void SetBeforeSendTransaction(System.Func<Sentry.SentryTransaction, Sentry.SentryHint, Sentry.SentryTransaction?> beforeSendTransaction) { }
         public Sentry.SentryOptions UseStackTraceFactory(Sentry.Extensibility.ISentryStackTraceFactory sentryStackTraceFactory) { }
@@ -820,6 +1008,7 @@ namespace Sentry
         public string? Cookies { get; set; }
         public object? Data { get; set; }
         public System.Collections.Generic.IDictionary<string, string> Env { get; }
+        public string? Fragment { get; set; }
         public System.Collections.Generic.IDictionary<string, string> Headers { get; }
         public string? Method { get; set; }
         public System.Collections.Generic.IDictionary<string, string> Other { get; }
@@ -835,6 +1024,7 @@ namespace Sentry
         public static bool IsSessionActive { get; }
         public static Sentry.SentryId LastEventId { get; }
         public static Sentry.SentryStructuredLogger Logger { get; }
+        public static Sentry.SentryMetricEmitter Metrics { get; }
         public static void AddBreadcrumb(Sentry.Breadcrumb breadcrumb, Sentry.SentryHint? hint = null) { }
         public static void AddBreadcrumb(string message, string? category = null, string? type = null, System.Collections.Generic.IDictionary<string, string>? data = null, Sentry.BreadcrumbLevel level = 0) { }
         public static void AddBreadcrumb(Sentry.Infrastructure.ISystemClock? clock, string message, string? category = null, string? type = null, System.Collections.Generic.IDictionary<string, string>? data = null, Sentry.BreadcrumbLevel level = 0) { }
@@ -847,6 +1037,8 @@ namespace Sentry
         public static Sentry.SentryId CaptureEvent(Sentry.SentryEvent evt, Sentry.SentryHint? hint, System.Action<Sentry.Scope> configureScope) { }
         public static Sentry.SentryId CaptureException(System.Exception exception) { }
         public static Sentry.SentryId CaptureException(System.Exception exception, System.Action<Sentry.Scope> configureScope) { }
+        public static Sentry.SentryId CaptureException(System.Exception exception, bool handled, bool terminal = false) { }
+        public static Sentry.SentryId CaptureException(System.Exception exception, bool handled, bool terminal, System.Action<Sentry.Scope> configureScope) { }
         public static Sentry.SentryId CaptureFeedback(Sentry.SentryFeedback feedback, Sentry.Scope? scope = null, Sentry.SentryHint? hint = null) { }
         public static Sentry.SentryId CaptureFeedback(Sentry.SentryFeedback feedback, System.Action<Sentry.Scope> configureScope, Sentry.SentryHint? hint = null) { }
         public static Sentry.SentryId CaptureFeedback(Sentry.SentryFeedback feedback, out Sentry.CaptureFeedbackResult result, Sentry.Scope? scope = null, Sentry.SentryHint? hint = null) { }
@@ -884,6 +1076,7 @@ namespace Sentry
         public static void PauseSession() { }
         public static System.IDisposable PushScope() { }
         public static System.IDisposable PushScope<TState>(TState state) { }
+        public static Sentry.SentryId RecordTransaction(string name, string operation, System.DateTimeOffset startTimestamp, System.TimeSpan duration, Sentry.SentryId? traceId = default, Sentry.SpanId? spanId = default, Sentry.SpanId? parentSpanId = default, System.Action<Sentry.ITransactionRecorder>? configure = null) { }
         public static void ResumeSession() { }
         public static void SetTag(string key, string value) { }
         public static void StartSession() { }
@@ -894,6 +1087,10 @@ namespace Sentry
         public static Sentry.ITransactionTracer StartTransaction(string name, string operation, Sentry.SentryTraceHeader traceHeader) { }
         public static Sentry.ITransactionTracer StartTransaction(string name, string operation, string? description) { }
         public static void UnsetTag(string key) { }
+        public static void WithMonitor(string monitorSlug, System.Action job, System.Action<Sentry.SentryMonitorOptions>? configureMonitorOptions = null) { }
+        public static T WithMonitor<T>(string monitorSlug, System.Func<T> job, System.Action<Sentry.SentryMonitorOptions>? configureMonitorOptions = null) { }
+        public static System.Threading.Tasks.Task WithMonitorAsync(string monitorSlug, System.Func<System.Threading.Tasks.Task> job, System.Action<Sentry.SentryMonitorOptions>? configureMonitorOptions = null) { }
+        public static System.Threading.Tasks.Task<T> WithMonitorAsync<T>(string monitorSlug, System.Func<System.Threading.Tasks.Task<T>> job, System.Action<Sentry.SentryMonitorOptions>? configureMonitorOptions = null) { }
     }
     public class SentrySession : Sentry.ISentrySession
     {
@@ -1214,13 +1411,15 @@ namespace Sentry
     [System.ComponentModel.TypeConverter(typeof(Sentry.StringOrRegexTypeConverter))]
     public class StringOrRegex
     {
-        public StringOrRegex(string stringOrRegex) { }
         public StringOrRegex(System.Text.RegularExpressions.Regex regex) { }
+        public StringOrRegex(string stringOrRegex) { }
+        public bool IsRegex { get; }
+        public System.Text.RegularExpressions.Regex? Regex { get; }
         public override bool Equals(object? obj) { }
         public override int GetHashCode() { }
         public override string ToString() { }
-        public static Sentry.StringOrRegex op_Implicit(string stringOrRegex) { }
         public static Sentry.StringOrRegex op_Implicit(System.Text.RegularExpressions.Regex regex) { }
+        public static Sentry.StringOrRegex op_Implicit(string stringOrRegex) { }
     }
     public class TransactionContext : Sentry.SpanContext, Sentry.ITransactionContext, Sentry.Protocol.ITraceContext
     {
@@ -1305,6 +1504,7 @@ namespace Sentry
     public class ViewHierarchyAttachment : Sentry.SentryAttachment
     {
         public ViewHierarchyAttachment(Sentry.IAttachmentContent content) { }
+        public ViewHierarchyAttachment(Sentry.IAttachmentContent content, bool addToTransactions) { }
     }
     public abstract class ViewHierarchyNode : Sentry.ISentryJsonSerializable
     {
@@ -1385,6 +1585,7 @@ namespace Sentry.Extensibility
         public bool IsSessionActive { get; }
         public Sentry.SentryId LastEventId { get; }
         public Sentry.SentryStructuredLogger Logger { get; }
+        public Sentry.SentryMetricEmitter Metrics { get; }
         public void BindClient(Sentry.ISentryClient client) { }
         public void BindException(System.Exception exception, Sentry.ISpan span) { }
         public Sentry.SentryId CaptureCheckIn(string monitorSlug, Sentry.CheckInStatus status, Sentry.SentryId? sentryId = default, System.TimeSpan? duration = default, Sentry.Scope? scope = null, System.Action<Sentry.SentryMonitorOptions>? configureMonitorOptions = null) { }
@@ -1432,6 +1633,7 @@ namespace Sentry.Extensibility
         public bool IsSessionActive { get; }
         public Sentry.SentryId LastEventId { get; }
         public Sentry.SentryStructuredLogger Logger { get; }
+        public Sentry.SentryMetricEmitter Metrics { get; }
         public void AddBreadcrumb(string message, string? category = null, string? type = null, System.Collections.Generic.IDictionary<string, string>? data = null, Sentry.BreadcrumbLevel level = 0) { }
         public void AddBreadcrumb(Sentry.Infrastructure.ISystemClock clock, string message, string? category = null, string? type = null, System.Collections.Generic.IDictionary<string, string>? data = null, Sentry.BreadcrumbLevel level = 0) { }
         public void BindClient(Sentry.ISentryClient client) { }
@@ -1469,6 +1671,10 @@ namespace Sentry.Extensibility
         public void StartSession() { }
         public Sentry.ITransactionTracer StartTransaction(Sentry.ITransactionContext context, System.Collections.Generic.IReadOnlyDictionary<string, object?> customSamplingContext) { }
         public void UnsetTag(string key) { }
+    }
+    public static class HubDiagnosticExtensions
+    {
+        public static Sentry.Extensibility.IDiagnosticLogger? GetDiagnosticLogger(this Sentry.IHub hub) { }
     }
     public interface IBackgroundWorker
     {
@@ -1902,10 +2108,10 @@ namespace Sentry.Protocol.Envelopes
         public Sentry.SentryId? TryGetEventId() { }
         public static System.Threading.Tasks.Task<Sentry.Protocol.Envelopes.Envelope> DeserializeAsync(System.IO.Stream stream, System.Threading.CancellationToken cancellationToken = default) { }
         public static Sentry.Protocol.Envelopes.Envelope FromCheckIn(Sentry.SentryCheckIn checkIn) { }
-        public static Sentry.Protocol.Envelopes.Envelope FromEvent(Sentry.SentryEvent @event, Sentry.Extensibility.IDiagnosticLogger? logger = null, System.Collections.Generic.IReadOnlyCollection<Sentry.SentryAttachment>? attachments = null, Sentry.SessionUpdate? sessionUpdate = null) { }
-        public static Sentry.Protocol.Envelopes.Envelope FromFeedback(Sentry.SentryEvent @event, Sentry.Extensibility.IDiagnosticLogger? logger = null, System.Collections.Generic.IReadOnlyCollection<Sentry.SentryAttachment>? attachments = null, Sentry.SessionUpdate? sessionUpdate = null) { }
+        public static Sentry.Protocol.Envelopes.Envelope FromEvent(Sentry.SentryEvent @event, System.Collections.Generic.IReadOnlyCollection<Sentry.SentryAttachment>? attachments = null, Sentry.SessionUpdate? sessionUpdate = null, Sentry.Extensibility.IDiagnosticLogger? logger = null) { }
+        public static Sentry.Protocol.Envelopes.Envelope FromFeedback(Sentry.SentryEvent @event, System.Collections.Generic.IReadOnlyCollection<Sentry.SentryAttachment>? attachments = null, Sentry.SessionUpdate? sessionUpdate = null, Sentry.Extensibility.IDiagnosticLogger? logger = null) { }
         public static Sentry.Protocol.Envelopes.Envelope FromSession(Sentry.SessionUpdate sessionUpdate) { }
-        public static Sentry.Protocol.Envelopes.Envelope FromTransaction(Sentry.SentryTransaction transaction) { }
+        public static Sentry.Protocol.Envelopes.Envelope FromTransaction(Sentry.SentryTransaction transaction, System.Collections.Generic.IReadOnlyCollection<Sentry.SentryAttachment>? attachments = null, Sentry.Extensibility.IDiagnosticLogger? logger = null) { }
     }
     public sealed class EnvelopeItem : Sentry.Protocol.Envelopes.ISerializable, System.IDisposable
     {

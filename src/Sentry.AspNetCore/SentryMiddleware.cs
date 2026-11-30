@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Sentry.AspNetCore.Extensions;
@@ -31,12 +32,14 @@ internal class SentryMiddleware : IMiddleware
     internal static readonly SdkVersion NameAndVersion
         = typeof(SentryMiddleware).Assembly.GetNameAndVersion();
 
-    private static readonly string ProtocolPackageName = "nuget:" + NameAndVersion.Name;
 
     // Ben.BlockingDetector
-    private readonly BlockingMonitor? _monitor;
-    private readonly DetectBlockingSynchronizationContext? _detectBlockingSyncCtx;
+    private readonly IBlockingMonitor? _monitor;
     private readonly TaskBlockingListener? _listener;
+
+    // Internal for testing
+    internal IBlockingMonitor? Monitor => _monitor;
+    internal TaskBlockingListener? Listener => _listener;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SentryMiddleware"/> class.
@@ -48,6 +51,7 @@ internal class SentryMiddleware : IMiddleware
     /// <param name="eventExceptionProcessors">Custom Event Exception Processors</param>
     /// <param name="eventProcessors">Custom Event Processors</param>
     /// <param name="transactionProcessors">Custom Transaction Processors</param>
+    /// <param name="serviceProvider">The service provider, used to resolve dependencies.</param>
     /// <exception cref="ArgumentNullException">
     /// next
     /// or
@@ -60,9 +64,12 @@ internal class SentryMiddleware : IMiddleware
         ILogger<SentryMiddleware> logger,
         IEnumerable<ISentryEventExceptionProcessor> eventExceptionProcessors,
         IEnumerable<ISentryEventProcessor> eventProcessors,
-        IEnumerable<ISentryTransactionProcessor> transactionProcessors)
+        IEnumerable<ISentryTransactionProcessor> transactionProcessors,
+        IServiceProvider serviceProvider)
     {
-        _getHub = getHub ?? throw new ArgumentNullException(nameof(getHub));
+        ArgumentNullException.ThrowIfNull(getHub);
+
+        _getHub = getHub;
         _options = options.Value;
         _hostingEnvironment = hostingEnvironment;
         _logger = logger;
@@ -72,9 +79,10 @@ internal class SentryMiddleware : IMiddleware
 
         if (_options.CaptureBlockingCalls)
         {
-            _monitor = new BlockingMonitor(_getHub, _options);
-            _detectBlockingSyncCtx = new DetectBlockingSynchronizationContext(_monitor);
-            _listener = new TaskBlockingListener(_monitor);
+            // Resolve shared singletons to keep overhead constant - See #5378.
+            _monitor = serviceProvider.GetRequiredService<IBlockingMonitor>();
+            _listener = serviceProvider.GetRequiredService<TaskBlockingListener>();
+            _listener.Enable();
         }
     }
 
@@ -94,7 +102,7 @@ internal class SentryMiddleware : IMiddleware
 
         using (hub.PushAndLockScope())
         {
-            if (_options.MaxRequestBodySize != RequestSize.None)
+            if (_options.CollectsRequestBody)
             {
                 context.Request.EnableBuffering();
             }
@@ -148,7 +156,11 @@ internal class SentryMiddleware : IMiddleware
                 if (_options.CaptureBlockingCalls && _monitor is not null)
                 {
                     var syncCtx = SynchronizationContext.Current;
-                    SynchronizationContext.SetSynchronizationContext(syncCtx == null ? _detectBlockingSyncCtx : new DetectBlockingSynchronizationContext(_monitor, syncCtx));
+                    // Created per request as it carries per-request suppression state.
+                    var detectingSyncCtx = syncCtx is null
+                        ? new DetectBlockingSynchronizationContext(_monitor)
+                        : new DetectBlockingSynchronizationContext(_monitor, syncCtx);
+                    SynchronizationContext.SetSynchronizationContext(detectingSyncCtx);
                     try
                     {
                         // For detection to work we need ConfigureAwait=true
@@ -242,13 +254,6 @@ internal class SentryMiddleware : IMiddleware
         scope.AddEventProcessors(_eventProcessors.Except(scope.GetAllEventProcessors()));
         scope.AddExceptionProcessors(_eventExceptionProcessors.Except(scope.GetAllExceptionProcessors()));
         scope.AddTransactionProcessors(_transactionProcessors.Except(scope.GetAllTransactionProcessors()));
-        scope.Sdk.Name = Constants.SdkName;
-        scope.Sdk.Version = NameAndVersion.Version;
-
-        if (NameAndVersion.Version is { } version)
-        {
-            scope.Sdk.AddPackage(ProtocolPackageName, version);
-        }
 
         if (_hostingEnvironment.WebRootPath is { } webRootPath)
         {

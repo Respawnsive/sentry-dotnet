@@ -4,19 +4,26 @@ namespace Sentry.NLog;
 /// Sentry NLog Target.
 /// </summary>
 [Target("Sentry")]
-public sealed class SentryTarget : TargetWithContext
+public sealed partial class SentryTarget : TargetWithContext
 {
+    private static readonly SentryPackage? Package = typeof(SentryTarget).Assembly.GetNuGetPackage();
+
     // For testing:
     internal Func<IHub> HubAccessor { get; }
 
     private readonly ISystemClock _clock;
-    private IDisposable? _sdkDisposable;
+    private readonly UninitializedSdkWarning _uninitializedSdkWarning;
+    private bool _reportedUnsupportedSdkSetting;
 
-    internal static readonly SdkVersion NameAndVersion = typeof(SentryTarget).Assembly.GetNameAndVersion();
+    internal Action<string> WriteToStandardError { get; set; } = Console.Error.WriteLine;
 
     internal static readonly string AdditionalGroupingKeyProperty = "AdditionalGroupingKey";
 
-    private static readonly string ProtocolPackageName = "nuget:" + NameAndVersion.Name;
+    internal const string UninitializedSdkMessage =
+        "Sentry: the Sentry target for NLog dropped a log event because Sentry is not initialized, but a DSN " +
+        "was found in the environment or in an assembly attribute. The target no longer initializes the SDK: " +
+        "call SentrySdk.Init (or UseSentry via one of the integrations) at startup. " +
+        "See https://docs.sentry.io/platforms/dotnet/guides/nlog/";
 
     /// <summary>
     /// Creates a new instance of <see cref="SentryTarget"/>.
@@ -32,31 +39,31 @@ public sealed class SentryTarget : TargetWithContext
         : this(
             options,
             () => HubAdapter.Instance,
-            null,
             SystemClock.Clock)
     {
     }
 
-    internal SentryTarget(SentryNLogOptions options, Func<IHub> hubAccessor, IDisposable? sdkInstance, ISystemClock clock)
+    internal SentryTarget(
+        SentryNLogOptions options,
+        Func<IHub> hubAccessor,
+        ISystemClock clock,
+        UninitializedSdkWarning? uninitializedSdkWarning = null)
     {
         Options = options;
         HubAccessor = hubAccessor;
         _clock = clock;
+        _uninitializedSdkWarning = uninitializedSdkWarning
+                                   ?? new UninitializedSdkWarning(message => InternalLogger.Warn("{0}", message));
 
         // Overrides default layout. Still will be explicitly overwritten if manually configured in the
         // NLog.config file.
         Layout = "${message}";
         BreadcrumbCategory = Options.BreadcrumbCategoryLayout ?? "${logger}";
         IncludeEventProperties = true;
-
-        if (sdkInstance != null)
-        {
-            _sdkDisposable = sdkInstance;
-        }
     }
 
     /// <summary>
-    /// Options for both the <see cref="SentryTarget"/> and the sentry sdk itself.
+    /// Options for the <see cref="SentryTarget"/>.
     /// </summary>
     public SentryNLogOptions Options { get; }
 
@@ -67,30 +74,31 @@ public sealed class SentryTarget : TargetWithContext
     public IList<TargetPropertyWithContext> Tags => Options.Tags;
 
     /// <summary>
-    /// Configured layout for Data Source Name of a given project in Sentry
+    /// Not supported. The Sentry target no longer initializes the SDK.
     /// </summary>
+    /// <exception cref="NotSupportedException">When set.</exception>
+    [Obsolete(ConfigurationExtensions.ObsoleteDsnOverload, error: true)]
     public Layout? Dsn
     {
-        get => Options.DsnLayout;
-        set => Options.DsnLayout = value;
+        get => null;
+        set => throw ReportUnsupportedSdkSetting();
     }
 
     /// <summary>
-    /// Configured layout for application Release version to Sentry
+    /// Not supported. The Sentry target no longer initializes the SDK.
     /// </summary>
-    public Layout? Release
+    /// <exception cref="NotSupportedException">When set.</exception>
+    [Obsolete(ConfigurationExtensions.ObsoleteDsnOverload, error: true)]
+    public bool InitializeSdk
     {
-        get => Options.ReleaseLayout;
-        set => Options.ReleaseLayout = value;
-    }
-
-    /// <summary>
-    /// Configured layout for application Environment to Sentry
-    /// </summary>
-    public Layout? Environment
-    {
-        get => Options.EnvironmentLayout;
-        set => Options.EnvironmentLayout = value;
+        get => false;
+        set
+        {
+            if (value)
+            {
+                throw ReportUnsupportedSdkSetting();
+            }
+        }
     }
 
     /// <summary>
@@ -130,16 +138,35 @@ public sealed class SentryTarget : TargetWithContext
     }
 
     /// <summary>
-    /// Whether the NLog integration should initialize the SDK.
+    /// Minimum log level to be sent to Sentry as a structured log. Defaults to <see cref="M:LogLevel.Info" />.
+    /// </summary>
+    public string MinimumLogLevel
+    {
+        get => Options.MinimumLogLevel?.ToString() ?? LogLevel.Off.ToString();
+        set => Options.MinimumLogLevel = LogLevel.FromString(value);
+    }
+
+    internal const string ObsoleteEnableLogs =
+        "Use MinimumLogLevel instead. Setting this to false is the same as setting MinimumLogLevel to Off. " +
+        "This option will be removed in a future major version.";
+
+    /// <summary>
+    /// Setting this to <see langword="false"/> sets <see cref="MinimumLogLevel"/> to <c>Off</c>.
     /// </summary>
     /// <remarks>
-    /// By default, if a DSN is provided to the NLog integration it will initialize the SDK.
-    /// This might be not ideal when using multiple integrations in case you want another one doing the Init.
+    /// Setting it to <see langword="true"/> has no effect. Use <see cref="MinimumLogLevel"/> instead.
     /// </remarks>
-    public bool InitializeSdk
+    [Obsolete(ObsoleteEnableLogs)]
+    public bool EnableLogs
     {
-        get => Options.InitializeSdk;
-        set => Options.InitializeSdk = value;
+        get => Options.MinimumLogLevel is { } level && level != LogLevel.Off;
+        set
+        {
+            if (!value)
+            {
+                Options.MinimumLogLevel = LogLevel.Off;
+            }
+        }
     }
 
     /// <summary>
@@ -172,25 +199,6 @@ public sealed class SentryTarget : TargetWithContext
     }
 
     /// <summary>
-    /// How many seconds to wait after triggering <see cref="LogManager.Shutdown()"/> before just shutting down the
-    /// Sentry sdk.
-    /// </summary>
-    public int ShutdownTimeoutSeconds
-    {
-        get => Options.ShutdownTimeoutSeconds;
-        set => Options.ShutdownTimeoutSeconds = value;
-    }
-
-    /// <summary>
-    /// How long to wait for the flush to finish, in seconds. Defaults to 2 seconds.
-    /// </summary>
-    public int FlushTimeoutSeconds
-    {
-        get => (int)Options.FlushTimeout.TotalSeconds;
-        set => Options.FlushTimeout = TimeSpan.FromSeconds(value);
-    }
-
-    /// <summary>
     /// Optionally configure one or more parts of the user information to be rendered dynamically from an NLog layout
     /// </summary>
     public SentryNLogUser? User
@@ -199,11 +207,16 @@ public sealed class SentryTarget : TargetWithContext
         set => Options.User = value;
     }
 
-    /// <inheritdoc />
-    protected override void CloseTarget()
+    // NLog discards the exception unless throwConfigExceptions is on. Report once: a v6 config may set both.
+    private NotSupportedException ReportUnsupportedSdkSetting()
     {
-        _sdkDisposable?.Dispose();
-        base.CloseTarget();
+        if (!_reportedUnsupportedSdkSetting)
+        {
+            _reportedUnsupportedSdkSetting = true;
+            WriteToStandardError("Sentry: " + ConfigurationExtensions.ObsoleteDsnOverload);
+        }
+
+        return new NotSupportedException(ConfigurationExtensions.ObsoleteDsnOverload);
     }
 
     /// <inheritdoc />
@@ -217,40 +230,6 @@ public sealed class SentryTarget : TargetWithContext
 
         base.InitializeTarget();
 
-        if (InternalLogger.IsDebugEnabled || InternalLogger.IsInfoEnabled || InternalLogger.IsWarnEnabled || InternalLogger.IsErrorEnabled || InternalLogger.IsFatalEnabled)
-        {
-            var existingLogger = Options.DiagnosticLogger;
-            if (existingLogger is not NLogDiagnosticLogger)
-            {
-                Options.DiagnosticLogger = new NLogDiagnosticLogger(existingLogger);
-            }
-            Options.Debug = true;
-        }
-
-        var customDsn = Dsn?.Render(LogEventInfo.CreateNullEvent());
-        if (!string.IsNullOrEmpty(customDsn))
-        {
-            Options.Dsn = customDsn;
-        }
-
-        var customRelease = Release?.Render(LogEventInfo.CreateNullEvent());
-        if (!string.IsNullOrEmpty(customRelease))
-        {
-            Options.Release = customRelease;
-        }
-
-        var customEnvironment = Environment?.Render(LogEventInfo.CreateNullEvent());
-        if (!string.IsNullOrEmpty(customEnvironment))
-        {
-            Options.Environment = customEnvironment;
-        }
-
-        // If the sdk is not there, set it on up.
-        if (InitializeSdk && _sdkDisposable == null)
-        {
-            _sdkDisposable = SentrySdk.Init(Options);
-        }
-
         if (!HubAccessor().IsEnabled)
         {
             InternalLogger.Info("Sentry(Name={0}): Hub not enabled", Name);
@@ -261,7 +240,7 @@ public sealed class SentryTarget : TargetWithContext
     protected override void FlushAsync(AsyncContinuation asyncContinuation)
     {
         _ = HubAccessor()
-            .FlushAsync(Options.FlushTimeout)
+            .FlushAsync()
             .ContinueWith(t => asyncContinuation(t.Exception));
     }
 
@@ -274,6 +253,9 @@ public sealed class SentryTarget : TargetWithContext
     /// <para>
     /// If the event level is &gt;= the <see cref="MinimumBreadcrumbLevel"/>, the event is added
     /// as a breadcrumb to the Sentry Sdk.
+    /// </para>
+    /// <para>
+    /// If the event level is &gt;= the <see cref="MinimumLogLevel"/>, the event is sent as a structured log.
     /// </para>
     /// <para>
     /// If sentry is not enabled, this is a No-op.
@@ -290,9 +272,15 @@ public sealed class SentryTarget : TargetWithContext
             return;
         }
 
+        // Must precede the reentrancy check below to avoid an infinite recursion
+        if (SentrySdkNamespaces.IsSentrySdk(logEvent.LoggerName))
+        {
+            return;
+        }
+
         if (isReentrant.Value)
         {
-            Options.DiagnosticLogger?.LogError($"Reentrant log event detected. Logging when inside the scope of another log event can cause a StackOverflowException. LogEventInfo.Message:{logEvent.Message}");
+            HubAccessor()?.GetSentryOptions()?.DiagnosticLogger?.LogError($"Reentrant log event detected. Logging when inside the scope of another log event can cause a StackOverflowException. LogEventInfo.Message:{logEvent.Message}");
             return;
         }
 
@@ -304,7 +292,7 @@ public sealed class SentryTarget : TargetWithContext
         }
         catch (Exception exception)
         {
-            Options.DiagnosticLogger?.LogError(exception, "Failed to write log event");
+            HubAccessor()?.GetSentryOptions()?.DiagnosticLogger?.LogError(exception, "Failed to write log event");
             throw;
         }
         finally
@@ -321,129 +309,151 @@ public sealed class SentryTarget : TargetWithContext
         }
 
         var hub = HubAccessor();
-
         if (!hub.IsEnabled)
         {
+            if (logEvent.Level >= Options.MinimumEventLevel)
+            {
+                _uninitializedSdkWarning.WarnOnce(UninitializedSdkMessage);
+            }
+
             return;
         }
 
         var exception = logEvent.Exception;
-        var shouldOnlyLogExceptions = exception == null && IgnoreEventsWithNoException;
+        var shouldIgnoreEvent = exception == null && IgnoreEventsWithNoException;
         var shouldIncludeProperties = ContextProperties?.Count > 0 || ShouldIncludeProperties(logEvent);
+        var addedBreadcrumbForException = false;
 
-        if (logEvent.Level >= Options.MinimumEventLevel && !shouldOnlyLogExceptions)
+        if (logEvent.Level >= Options.MinimumEventLevel && !shouldIgnoreEvent)
         {
-            var formatted = RenderLogEvent(Layout, logEvent);
-            var template = logEvent.Message;
-
-            var evt = new SentryEvent(exception)
-            {
-                Message = new SentryMessage
-                {
-                    Formatted = formatted,
-                    Message = template
-                },
-                Logger = logEvent.LoggerName,
-                Level = logEvent.Level.ToSentryLevel(),
-                Release = Options.Release,
-                Environment = Options.Environment,
-                User = GetUser(logEvent) ?? new SentryUser(),
-            };
-
-            if (evt.Sdk is { } sdk)
-            {
-                sdk.Name = Constants.SdkName;
-                sdk.Version = NameAndVersion.Version;
-
-                if (NameAndVersion.Version is { } version)
-                {
-                    sdk.AddPackage(ProtocolPackageName, version);
-                }
-            }
-
-            if (Tags.Count > 0 || IncludeEventPropertiesAsTags && logEvent.HasProperties)
-            {
-                evt.SetTags(GetTagsFromLogEvent(logEvent));
-            }
-
-            if (shouldIncludeProperties)
-            {
-                var contextProps = GetAllProperties(logEvent);
-                evt.SetExtras(contextProps);
-
-                if (contextProps.TryGetValue(AdditionalGroupingKeyProperty, out var additionalGroupingKey)
-                    && additionalGroupingKey is string groupingKey)
-                {
-                    var overridenFingerprint = evt.Fingerprint.ToList();
-                    if (!evt.Fingerprint.Any())
-                    {
-                        overridenFingerprint.Add("{{ default }}");
-                    }
-
-                    overridenFingerprint.Add(groupingKey);
-
-                    evt.SetFingerprint(overridenFingerprint);
-                }
-            }
-
-            _ = hub.CaptureEvent(evt);
+            CreateSentryEvent(logEvent, exception, shouldIncludeProperties, hub);
 
             // Capturing exception events adds a breadcrumb automatically... we don't want to add another one
             if (exception != null)
             {
-                return;
+                addedBreadcrumbForException = true;
             }
         }
 
-        // Whether or not it was sent as event, add breadcrumb so the next event includes it
-        if (logEvent.Level >= Options.MinimumBreadcrumbLevel)
+        // Whether or not it was sent as an event, add breadcrumb so the next event includes it
+        if (!addedBreadcrumbForException && logEvent.Level >= Options.MinimumBreadcrumbLevel)
         {
-            var breadcrumbFormatted = RenderLogEvent(BreadcrumbLayout, logEvent);
-            var breadcrumbCategory = RenderLogEvent(BreadcrumbCategory, logEvent);
-            if (string.IsNullOrEmpty(breadcrumbCategory))
+            CreateBreadcrumb(logEvent, exception, shouldIncludeProperties, hub);
+        }
+
+        var sentryOptions = hub.GetSentryOptions();
+        if (sentryOptions is not null && logEvent.Level >= Options.MinimumLogLevel)
+        {
+            try
             {
-                breadcrumbCategory = null;
+                CaptureStructuredLog(hub, sentryOptions, logEvent);
             }
-
-            var message = string.IsNullOrWhiteSpace(breadcrumbFormatted)
-                ? exception?.Message ?? logEvent.FormattedMessage
-                : breadcrumbFormatted;
-
-            IDictionary<string, string>? data = null;
-            // If this is true, an exception is being logged with no custom message
-            if (exception?.Message != null && !message.StartsWith(exception.Message))
+            catch (Exception ex)
             {
-                // Exception won't be used as Breadcrumb message. Avoid losing it by adding as data:
-                data = new Dictionary<string, string>
-                {
-                    {"exception_type", exception.GetType().ToString()},
-                    {"exception_message", exception.Message},
-                };
+                sentryOptions.DiagnosticLogger?.LogError(ex, "Failed to capture structured log. The log will be dropped.");
             }
+        }
+    }
 
-            if (IncludeEventDataOnBreadcrumbs)
+    private void CreateBreadcrumb(LogEventInfo logEvent, Exception? exception, bool shouldIncludeProperties, IHub hub)
+    {
+        var breadcrumbFormatted = RenderLogEvent(BreadcrumbLayout, logEvent);
+        var breadcrumbCategory = RenderLogEvent(BreadcrumbCategory, logEvent);
+        if (string.IsNullOrEmpty(breadcrumbCategory))
+        {
+            breadcrumbCategory = null;
+        }
+
+        var message = string.IsNullOrWhiteSpace(breadcrumbFormatted)
+            ? exception?.Message ?? logEvent.FormattedMessage
+            : breadcrumbFormatted;
+
+        IDictionary<string, string>? data = null;
+        // If this is true, an exception is being logged with no custom message
+        if (exception?.Message != null && !message.StartsWith(exception.Message))
+        {
+            // Exception won't be used as Breadcrumb message. Avoid losing it by adding as data:
+            data = new Dictionary<string, string>
             {
-                if (shouldIncludeProperties)
+                {"exception_type", exception.GetType().ToString()},
+                {"exception_message", exception.Message},
+            };
+        }
+
+        if (IncludeEventDataOnBreadcrumbs)
+        {
+            if (shouldIncludeProperties)
+            {
+                var contextProps = GetAllProperties(logEvent);
+                data ??= new Dictionary<string, string>(contextProps.Count);
+                foreach (var contextProp in contextProps)
                 {
-                    var contextProps = GetAllProperties(logEvent);
-                    data ??= new Dictionary<string, string>(contextProps.Count);
-                    foreach (var contextProp in contextProps)
+                    if (contextProp.Value?.ToString() is { } value)
                     {
-                        if (contextProp.Value?.ToString() is { } value)
-                        {
-                            data.Add(contextProp.Key, value);
-                        }
+                        data.Add(contextProp.Key, value);
                     }
                 }
             }
-
-            hub.AddBreadcrumb(
-                _clock,
-                message,
-                breadcrumbCategory,
-                data: data,
-                level: logEvent.Level.ToBreadcrumbLevel());
         }
+
+        hub.AddBreadcrumb(
+            _clock,
+            message,
+            breadcrumbCategory,
+            type: null,
+            data: data,
+            level: logEvent.Level.ToBreadcrumbLevel(),
+            hint: exception.ToHint());
+    }
+
+    private void CreateSentryEvent(LogEventInfo logEvent, Exception? exception, bool shouldIncludeProperties, IHub hub)
+    {
+        var formatted = RenderLogEvent(Layout, logEvent);
+        var template = logEvent.Message;
+
+        var evt = new SentryEvent(exception)
+        {
+            Message = new SentryMessage
+            {
+                Formatted = formatted,
+                Message = template
+            },
+            Logger = logEvent.LoggerName,
+            Level = logEvent.Level.ToSentryLevel(),
+            User = GetUser(logEvent) ?? new SentryUser(),
+        };
+
+        if (Package is not null)
+        {
+            evt.Sdk.AddPackage(Package);
+        }
+
+        if (Tags.Count > 0 || IncludeEventPropertiesAsTags && logEvent.HasProperties)
+        {
+            evt.SetTags(GetTagsFromLogEvent(logEvent));
+        }
+
+        if (shouldIncludeProperties)
+        {
+            var contextProps = GetAllProperties(logEvent);
+            evt.SetExtras(contextProps);
+
+            if (contextProps.TryGetValue(AdditionalGroupingKeyProperty, out var additionalGroupingKey)
+                && additionalGroupingKey is string groupingKey)
+            {
+                var overridenFingerprint = evt.Fingerprint.ToList();
+                if (!evt.Fingerprint.Any())
+                {
+                    overridenFingerprint.Add("{{ default }}");
+                }
+
+                overridenFingerprint.Add(groupingKey);
+
+                evt.SetFingerprint(overridenFingerprint);
+            }
+        }
+
+        _ = hub.CaptureEvent(evt);
     }
 
     private SentryUser? GetUser(LogEventInfo logEvent)

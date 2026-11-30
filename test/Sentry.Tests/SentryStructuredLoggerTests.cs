@@ -13,10 +13,12 @@ public partial class SentryStructuredLoggerTests : IDisposable
         {
             DiagnosticLogger = new InMemoryDiagnosticLogger();
             Hub = Substitute.For<IHub>();
+            ClientReportRecorder = Substitute.For<IClientReportRecorder>();
             Options = new SentryOptions
             {
                 Debug = true,
                 DiagnosticLogger = DiagnosticLogger,
+                ClientReportRecorder = ClientReportRecorder,
             };
             Clock = new MockClock(new DateTimeOffset(2025, 04, 22, 14, 51, 00, 789, TimeSpan.FromHours(2)));
             BatchSize = 2;
@@ -39,6 +41,7 @@ public partial class SentryStructuredLoggerTests : IDisposable
 
         public InMemoryDiagnosticLogger DiagnosticLogger { get; }
         public IHub Hub { get; }
+        public IClientReportRecorder ClientReportRecorder { get; }
         public SentryOptions Options { get; }
         public ISystemClock Clock { get; }
         public int BatchSize { get; set; }
@@ -74,10 +77,8 @@ public partial class SentryStructuredLoggerTests : IDisposable
     }
 
     [Fact]
-    public void Create_Enabled_NewDefaultInstance()
+    public void Create_NewDefaultInstance()
     {
-        _fixture.Options.EnableLogs = true;
-
         var instance = _fixture.GetSut();
         var other = _fixture.GetSut();
 
@@ -86,22 +87,9 @@ public partial class SentryStructuredLoggerTests : IDisposable
     }
 
     [Fact]
-    public void Create_Disabled_CachedDisabledInstance()
-    {
-        _fixture.Options.EnableLogs.Should().BeFalse();
-
-        var instance = _fixture.GetSut();
-        var other = _fixture.GetSut();
-
-        instance.Should().BeOfType<DisabledSentryStructuredLogger>();
-        instance.Should().BeSameAs(other);
-    }
-
-    [Fact]
     public void Log_WithoutActiveSpan_CapturesEnvelope()
     {
         _fixture.WithoutActiveSpan();
-        _fixture.Options.EnableLogs = true;
         var logger = _fixture.GetSut();
 
         Envelope envelope = null!;
@@ -120,7 +108,6 @@ public partial class SentryStructuredLoggerTests : IDisposable
         var invocations = 0;
         SentryLog configuredLog = null!;
 
-        _fixture.Options.EnableLogs = true;
         _fixture.Options.SetBeforeSendLog((SentryLog log) =>
         {
             invocations++;
@@ -142,7 +129,6 @@ public partial class SentryStructuredLoggerTests : IDisposable
     {
         var invocations = 0;
 
-        _fixture.Options.EnableLogs = true;
         _fixture.Options.SetBeforeSendLog((SentryLog log) =>
         {
             invocations++;
@@ -154,12 +140,17 @@ public partial class SentryStructuredLoggerTests : IDisposable
 
         _fixture.Hub.Received(0).CaptureEnvelope(Arg.Any<Envelope>());
         invocations.Should().Be(1);
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.BeforeSend, DataCategory.LogItem);
+        var entry = _fixture.DiagnosticLogger.Dequeue();
+        entry.Level.Should().Be(SentryLevel.Info);
+        entry.Message.Should().Be("Log dropped by BeforeSendLog callback.");
+        entry.Exception.Should().BeNull();
+        entry.Args.Should().BeEmpty();
     }
 
     [Fact]
     public void Log_InvalidFormat_DoesNotCaptureEnvelope()
     {
-        _fixture.Options.EnableLogs = true;
         var logger = _fixture.GetSut();
 
         logger.LogTrace("Template string with arguments: {0}, {1}, {2}, {3}, {4}", "string", true, 1, 2.2);
@@ -170,12 +161,12 @@ public partial class SentryStructuredLoggerTests : IDisposable
         entry.Message.Should().Be("Template string does not match the provided argument. The Log will be dropped.");
         entry.Exception.Should().BeOfType<FormatException>();
         entry.Args.Should().BeEmpty();
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.Invalid, DataCategory.LogItem);
     }
 
     [Fact]
     public void Log_InvalidConfigureLog_DoesNotCaptureEnvelope()
     {
-        _fixture.Options.EnableLogs = true;
         var logger = _fixture.GetSut();
 
         logger.LogTrace(static (SentryLog log) => throw new InvalidOperationException(), "Template string with arguments: {0}, {1}, {2}, {3}", "string", true, 1, 2.2);
@@ -186,12 +177,12 @@ public partial class SentryStructuredLoggerTests : IDisposable
         entry.Message.Should().Be("The configureLog callback threw an exception. The Log will be dropped.");
         entry.Exception.Should().BeOfType<InvalidOperationException>();
         entry.Args.Should().BeEmpty();
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.LogItem);
     }
 
     [Fact]
     public void Log_InvalidBeforeSendLog_DoesNotCaptureEnvelope()
     {
-        _fixture.Options.EnableLogs = true;
         _fixture.Options.SetBeforeSendLog(static (SentryLog log) => throw new InvalidOperationException());
         var logger = _fixture.GetSut();
 
@@ -203,12 +194,12 @@ public partial class SentryStructuredLoggerTests : IDisposable
         entry.Message.Should().Be("The BeforeSendLog callback threw an exception. The Log will be dropped.");
         entry.Exception.Should().BeOfType<InvalidOperationException>();
         entry.Args.Should().BeEmpty();
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.LogItem);
     }
 
     [Fact]
     public void Flush_AfterLog_CapturesEnvelope()
     {
-        _fixture.Options.EnableLogs = true;
         var logger = _fixture.GetSut();
 
         Envelope envelope = null!;
@@ -230,7 +221,6 @@ public partial class SentryStructuredLoggerTests : IDisposable
     [Fact]
     public void Dispose_BeforeLog_DoesNotCaptureEnvelope()
     {
-        _fixture.Options.EnableLogs = true;
         var logger = _fixture.GetSut();
 
         var defaultLogger = logger.Should().BeOfType<DefaultSentryStructuredLogger>().Which;
@@ -240,9 +230,56 @@ public partial class SentryStructuredLoggerTests : IDisposable
         _fixture.Hub.Received(0).CaptureEnvelope(Arg.Any<Envelope>());
         var entry = _fixture.DiagnosticLogger.Dequeue();
         entry.Level.Should().Be(SentryLevel.Info);
-        entry.Message.Should().Be("Log Buffer full ... dropping log");
+        entry.Message.Should().Be("{0}-Buffer full ... dropping {0}");
         entry.Exception.Should().BeNull();
-        entry.Args.Should().BeEmpty();
+        entry.Args.Should().BeEquivalentTo([nameof(SentryLog)]);
+    }
+
+    [Fact]
+    public void Log_WithScopeUser_SetsUserAttributes()
+    {
+        var scope = new Scope();
+        scope.User = new SentryUser { Id = "user-id", Username = "user-name", Email = "user@example.com" };
+        _fixture.Hub.SubstituteConfigureScope(scope);
+
+        SentryLog capturedLog = null!;
+        _fixture.Options.SetBeforeSendLog((SentryLog log) =>
+        {
+            capturedLog = log;
+            return log;
+        });
+        var logger = _fixture.GetSut();
+
+        logger.LogInfo("A message");
+        logger.Flush();
+
+        capturedLog.Should().NotBeNull();
+        capturedLog.Attributes.ShouldContain("user.id", "user-id");
+        capturedLog.Attributes.ShouldContain("user.name", "user-name");
+        capturedLog.Attributes.ShouldContain("user.email", "user@example.com");
+    }
+
+    [Fact]
+    public void Log_WithoutScopeUser_DoesNotSetUserAttributes()
+    {
+        var scope = new Scope();
+        _fixture.Hub.SubstituteConfigureScope(scope);
+
+        SentryLog capturedLog = null!;
+        _fixture.Options.SetBeforeSendLog((SentryLog log) =>
+        {
+            capturedLog = log;
+            return log;
+        });
+        var logger = _fixture.GetSut();
+
+        logger.LogInfo("A message");
+        logger.Flush();
+
+        capturedLog.Should().NotBeNull();
+        capturedLog.Attributes.ShouldNotContain<object>("user.id");
+        capturedLog.Attributes.ShouldNotContain<object>("user.name");
+        capturedLog.Attributes.ShouldNotContain<object>("user.email");
     }
 
     private static void ConfigureLog(SentryLog log)
@@ -251,7 +288,7 @@ public partial class SentryStructuredLoggerTests : IDisposable
     }
 }
 
-internal static class AssertionExtensions
+internal static class LoggerAssertionExtensions
 {
     public static void AssertEnvelope(this SentryStructuredLoggerTests.Fixture fixture, Envelope envelope, SentryLogLevel level)
     {
@@ -292,13 +329,22 @@ internal static class AssertionExtensions
 
         foreach (var expectedAttribute in fixture.ExpectedAttributes)
         {
-            log.TryGetAttribute(expectedAttribute.Key, out string? value).Should().BeTrue();
-            value.Should().Be(expectedAttribute.Value);
+            log.Attributes.ShouldContain<string>(expectedAttribute.Key, expectedAttribute.Value);
         }
     }
 
     private static KeyValuePair<string, object?> CreateHeader(string name, object? value)
     {
         return new KeyValuePair<string, object?>(name, value);
+    }
+
+    public static SentryLog ShouldContainSingleLog(this Envelope envelope)
+    {
+        var envelopeItem = envelope.Items.Should().ContainSingle().Which;
+        var serializable = envelopeItem.Payload.Should().BeOfType<JsonSerializable>().Which;
+        var log = serializable.Source.Should().BeOfType<StructuredLog>().Which;
+
+        log.Items.Length.Should().Be(1);
+        return log.Items[0];
     }
 }

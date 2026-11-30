@@ -1,26 +1,40 @@
 using Microsoft.Extensions.Logging;
+using Sentry.Extensibility;
 using Sentry.Infrastructure;
+using Sentry.Internal;
+using Sentry.Reflection;
 
 namespace Sentry.Extensions.Logging;
 
 internal sealed class SentryLogger : ILogger
 {
+    private static readonly SentryPackage? Package = typeof(SentryLogger).Assembly.GetNuGetPackage();
+
     private readonly IHub _hub;
     private readonly ISystemClock _clock;
     private readonly SentryLoggingOptions _options;
+    private readonly UninitializedSdkWarning _uninitializedSdkWarning;
 
     internal string CategoryName { get; }
+
+    internal const string UninitializedSdkMessage =
+        "Sentry: the Microsoft.Extensions.Logging integration dropped a log event because Sentry is not " +
+        "initialized, but a DSN was found in the environment or in an assembly attribute. The logging " +
+        "integration no longer initializes the SDK: call SentrySdk.Init (or UseSentry via one of the " +
+        "integrations) at startup. See https://docs.sentry.io/platforms/dotnet/guides/extensions-logging/";
 
     internal SentryLogger(
         string categoryName,
         SentryLoggingOptions options,
         ISystemClock clock,
-        IHub hub)
+        IHub hub,
+        UninitializedSdkWarning? uninitializedSdkWarning = null)
     {
         CategoryName = categoryName;
         _options = options;
         _clock = clock;
         _hub = hub;
+        _uninitializedSdkWarning = uninitializedSdkWarning ?? new UninitializedSdkWarning();
     }
 
 #if NET8_0_OR_GREATER
@@ -30,9 +44,10 @@ internal sealed class SentryLogger : ILogger
     public IDisposable BeginScope<TState>(TState state) => _hub.PushScope(state);
 #endif
 
-    public bool IsEnabled(LogLevel logLevel)
-        => _hub.IsEnabled
-           && logLevel != LogLevel.None
+    public bool IsEnabled(LogLevel logLevel) => _hub.IsEnabled && IsEnabledForLevel(logLevel);
+
+    private bool IsEnabledForLevel(LogLevel logLevel)
+        => logLevel != LogLevel.None
            && (logLevel >= _options.MinimumBreadcrumbLevel
                || logLevel >= _options.MinimumEventLevel);
 
@@ -43,14 +58,29 @@ internal sealed class SentryLogger : ILogger
         Exception? exception,
         Func<TState, Exception?, string>? formatter)
     {
-        if (!IsEnabled(logLevel))
+        if (!_hub.IsEnabled)
+        {
+            if (WouldCaptureEvent(logLevel, eventId, exception))
+            {
+                _uninitializedSdkWarning.WarnOnce(UninitializedSdkMessage);
+            }
+
+            return;
+        }
+
+        if (!IsEnabledForLevel(logLevel))
+        {
+            return;
+        }
+
+        if (IsFromSentry() || IsEfExceptionMessage(eventId) || IsFiltered(logLevel, eventId, exception))
         {
             return;
         }
 
         var message = formatter?.Invoke(state, exception);
 
-        if (ShouldCaptureEvent(logLevel, eventId, exception))
+        if (ShouldCaptureEvent(logLevel))
         {
             var @event = CreateEvent(logLevel, eventId, state, exception, message, CategoryName);
 
@@ -63,7 +93,7 @@ internal sealed class SentryLogger : ILogger
             }
         }
 
-        if (ShouldAddBreadcrumb(logLevel, eventId, exception))
+        if (ShouldAddBreadcrumb(logLevel))
         {
             var data = eventId.ToDictionaryOrNull();
 
@@ -81,7 +111,8 @@ internal sealed class SentryLogger : ILogger
                 CategoryName,
                 null,
                 data,
-                logLevel.ToBreadcrumbLevel());
+                logLevel.ToBreadcrumbLevel(),
+                exception.ToHint());
         }
     }
 
@@ -100,6 +131,11 @@ internal sealed class SentryLogger : ILogger
             Message = message,
             Level = logLevel.ToSentryLevel(),
         };
+
+        if (Package is not null)
+        {
+            @event.Sdk.AddPackage(Package);
+        }
 
         if (state is IEnumerable<KeyValuePair<string, object>> pairs)
         {
@@ -151,53 +187,56 @@ internal sealed class SentryLogger : ILogger
         return @event;
     }
 
-    private bool ShouldCaptureEvent(
-        LogLevel logLevel,
-        EventId eventId,
-        Exception? exception)
+    private bool ShouldCaptureEvent(LogLevel logLevel)
         => _options.MinimumEventLevel != LogLevel.None
-           && logLevel >= _options.MinimumEventLevel
+           && logLevel >= _options.MinimumEventLevel;
+
+    private bool WouldCaptureEvent(LogLevel logLevel, EventId eventId, Exception? exception)
+        => logLevel != LogLevel.None
+           && ShouldCaptureEvent(logLevel)
            && !IsFromSentry()
            && !IsEfExceptionMessage(eventId)
-           && _options.Filters.All(
-               f => !f.Filter(
-                   CategoryName,
-                   logLevel,
-                   eventId,
-                   exception));
+           && !IsFiltered(logLevel, eventId, exception);
 
-    private bool ShouldAddBreadcrumb(
+    private bool ShouldAddBreadcrumb(LogLevel logLevel)
+        => _options.MinimumBreadcrumbLevel != LogLevel.None
+           && logLevel >= _options.MinimumBreadcrumbLevel;
+
+    private bool IsFiltered(
         LogLevel logLevel,
         EventId eventId,
         Exception? exception)
-        => _options.MinimumBreadcrumbLevel != LogLevel.None
-           && logLevel >= _options.MinimumBreadcrumbLevel
-           && !IsFromSentry()
-           && !IsEfExceptionMessage(eventId)
-           && _options.Filters.All(
-               f => !f.Filter(
-                   CategoryName,
-                   logLevel,
-                   eventId,
-                   exception));
-
-
-    private bool IsFromSentry()
     {
-        if (string.Equals(CategoryName, "Sentry", StringComparison.Ordinal))
+        foreach (var filter in _options.Filters)
         {
+            if (IsFiltered(filter, logLevel, eventId, exception))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsFiltered(
+        ILogEntryFilter filter,
+        LogLevel logLevel,
+        EventId eventId,
+        Exception? exception)
+    {
+        try
+        {
+            return filter.Filter(CategoryName, logLevel, eventId, exception);
+        }
+        catch (Exception e)
+        {
+            _hub.GetSentryOptions()?.LogError(e, "The {0} log filter callback failed. The log entry will be filtered out.", filter.GetType().Name);
             return true;
         }
-
-#if DEBUG
-        if (CategoryName.StartsWith("Sentry.Samples.", StringComparison.Ordinal))
-        {
-            return false;
-        }
-#endif
-
-        return CategoryName.StartsWith("Sentry.", StringComparison.Ordinal);
     }
+
+
+    private bool IsFromSentry() => SentrySdkNamespaces.IsSentrySdk(CategoryName);
 
     internal static bool IsEfExceptionMessage(EventId eventId)
     {

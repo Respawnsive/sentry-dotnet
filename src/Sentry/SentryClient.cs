@@ -45,7 +45,9 @@ public class SentryClient : ISentryClient, IDisposable
         ISessionManager? sessionManager = null,
         BackpressureMonitor? backpressureMonitor = null)
     {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
+        ArgumentNullException.ThrowIfNull(options);
+
+        _options = options;
         _backpressureMonitor = backpressureMonitor;
         _randomValuesFactory = randomValuesFactory ?? new SynchronizedRandomValuesFactory();
         _sessionManager = sessionManager ?? new GlobalSessionManager(options);
@@ -116,12 +118,27 @@ public class SentryClient : ISentryClient, IDisposable
             evt.Level = scope.Level;
         }
 
+        if (SentryEventHelper.ProcessEvent(evt, scope.GetAllEventProcessors(), hint, _options, DataCategory.Feedback)
+            is not { } processedEvent)
+        {
+            result = CaptureFeedbackResult.DroppedByEventProcessor;
+            return SentryId.Empty;  // Dropped by an event processor
+        }
+
+        if (SentryEventHelper.DoBeforeSendFeedback(processedEvent, hint, _options) is not { } feedbackEvent)
+        {
+            result = CaptureFeedbackResult.DroppedByBeforeSendFeedback;
+            return SentryId.Empty;
+        }
+
+        processedEvent = feedbackEvent;
+
         var attachments = hint.Attachments.ToList();
-        var envelope = Envelope.FromFeedback(evt, _options.DiagnosticLogger, attachments, scope.SessionUpdate);
+        var envelope = Envelope.FromFeedback(processedEvent, attachments, scope.SessionUpdate, _options.DiagnosticLogger);
         if (CaptureEnvelope(envelope))
         {
             result = CaptureFeedbackResult.Success;
-            return evt.EventId;
+            return processedEvent.EventId;
         }
         result = CaptureFeedbackResult.UnknownError;
         return SentryId.Empty;
@@ -168,6 +185,19 @@ public class SentryClient : ISentryClient, IDisposable
             return;
         }
 
+        // Applied after the sampling check so that a transaction which is sampled out is
+        // still attributed to sampling, not to this filter. IgnoreTransactions is a built-in
+        // filter, so its discards are recorded under EventProcessor (matching the exception
+        // filter path and the JS inbound filters), not BeforeSend, which is reserved for the
+        // user's BeforeSendTransaction callback.
+        if (_options.IgnoreTransactions.MatchesSubstringOrRegex(transaction.Name))
+        {
+            _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.EventProcessor, DataCategory.Transaction);
+            _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.EventProcessor, DataCategory.Span, spanCount);
+            _options.LogInfo("Transaction dropped by IgnoreTransactions option.");
+            return;
+        }
+
         scope ??= new Scope(_options);
         hint ??= new SentryHint();
         hint.AddAttachmentsFromScope(scope);
@@ -182,7 +212,22 @@ public class SentryClient : ISentryClient, IDisposable
         var processedTransaction = transaction;
         foreach (var processor in scope.GetAllTransactionProcessors())
         {
-            processedTransaction = processor.DoProcessTransaction(transaction, hint);
+            try
+            {
+                processedTransaction = processor.DoProcessTransaction(processedTransaction, hint);
+            }
+            catch (Exception e) when (processor is ISdkProcessor)
+            {
+                _options.LogError(e, "Transaction processor {0} threw an exception. Continuing with the remaining processors.", processor.GetType().Name);
+            }
+            catch (Exception e)
+            {
+                _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Transaction);
+                _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Span, spanCount);
+                _options.LogError(e, "Transaction processor {0} threw an exception. The transaction will be dropped.", processor.GetType().Name);
+                return;
+            }
+
             if (processedTransaction == null) // Rejected transaction
             {
                 _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.EventProcessor, DataCategory.Transaction);
@@ -192,12 +237,9 @@ public class SentryClient : ISentryClient, IDisposable
             }
         }
 
-        processedTransaction = BeforeSendTransaction(processedTransaction, hint);
+        processedTransaction = BeforeSendTransaction(processedTransaction, hint, spanCount);
         if (processedTransaction is null) // Rejected transaction
         {
-            _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.BeforeSend, DataCategory.Transaction);
-            _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.BeforeSend, DataCategory.Span, spanCount);
-            _options.LogInfo("Transaction dropped by BeforeSendTransaction callback.");
             return;
         }
 
@@ -206,13 +248,13 @@ public class SentryClient : ISentryClient, IDisposable
             processedTransaction.Redact();
         }
 
-        CaptureEnvelope(Envelope.FromTransaction(processedTransaction));
+        // Keep null entries so the null-attachment guard in Envelope.FromTransaction handles them
+        // (consistent with the event/feedback capture paths); dereferencing them here would throw.
+        var attachments = hint.Attachments.Where(a => a is null || a.AddToTransactions).ToList();
+        CaptureEnvelope(Envelope.FromTransaction(processedTransaction, attachments, _options.DiagnosticLogger));
     }
 
-#if NET6_0_OR_GREATER
-    [UnconditionalSuppressMessage("Trimming", "IL2026: RequiresUnreferencedCode", Justification = AotHelper.AvoidAtRuntime)]
-#endif
-    private SentryTransaction? BeforeSendTransaction(SentryTransaction transaction, SentryHint hint)
+    private SentryTransaction? BeforeSendTransaction(SentryTransaction transaction, SentryHint hint, int spanCount)
     {
         if (_options.BeforeSendTransactionInternal is null)
         {
@@ -223,36 +265,23 @@ public class SentryClient : ISentryClient, IDisposable
 
         try
         {
-            return _options.BeforeSendTransactionInternal?.Invoke(transaction, hint);
+            var processedTransaction = _options.BeforeSendTransactionInternal.Invoke(transaction, hint);
+            if (processedTransaction is null) // Rejected transaction
+            {
+                _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.BeforeSend, DataCategory.Transaction);
+                _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.BeforeSend, DataCategory.Span, spanCount);
+                _options.LogInfo("Transaction dropped by BeforeSendTransaction callback.");
+            }
+
+            return processedTransaction;
         }
         catch (Exception e)
         {
-            if (!AotHelper.IsTrimmed)
-            {
-                // Attempt to demystify exceptions before adding them as breadcrumbs.
-                e.Demystify();
-            }
-
-            _options.LogError(e, "The BeforeSendTransaction callback threw an exception. It will be added as breadcrumb and continue.");
-
-            var data = new Dictionary<string, string>
-            {
-                {"message", e.Message}
-            };
-
-            if (e.StackTrace is not null)
-            {
-                data.Add("stackTrace", e.StackTrace);
-            }
-
-            transaction.AddBreadcrumb(
-                message: "BeforeSendTransaction callback failed.",
-                category: "SentryClient",
-                data: data,
-                level: BreadcrumbLevel.Error);
+            _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Transaction);
+            _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Span, spanCount);
+            _options.LogError(e, "The BeforeSendTransaction callback threw an exception. The transaction will be dropped.");
+            return null;
         }
-
-        return transaction;
     }
 
     /// <inheritdoc />
@@ -290,7 +319,7 @@ public class SentryClient : ISentryClient, IDisposable
             checkIn.MonitorOptions = monitorOptions;
         }
 
-        _enricher.Apply(checkIn);
+        _enricher.Apply(checkIn, scope);
 
         return CaptureEnvelope(Envelope.FromCheckIn(checkIn))
             ? checkIn.Id
@@ -306,7 +335,12 @@ public class SentryClient : ISentryClient, IDisposable
 
     private SentryId DoSendEvent(SentryEvent @event, SentryHint? hint, Scope? scope)
     {
-        var filteredExceptions = ApplyExceptionFilters(@event.Exception);
+        var filteredExceptions = ApplyExceptionFilters(@event.Exception, out var filterThrew);
+        if (filterThrew)
+        {
+            return SentryId.Empty;
+        }
+
         if (filteredExceptions?.Count > 0)
         {
             _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.EventProcessor, DataCategory.Error);
@@ -338,13 +372,25 @@ public class SentryClient : ISentryClient, IDisposable
             // after the SDK is initialized. Useful for example once a DI container is up
             foreach (var processor in scope.GetAllExceptionProcessors())
             {
-                processor.Process(@event.Exception, @event);
-
-                // NOTE: Exception processors can't drop events, but exception filters (above) can.
+                try
+                {
+                    processor.Process(@event.Exception, @event);
+                }
+                catch (Exception e) when (processor is ISdkProcessor)
+                {
+                    _options.LogError(e, "Exception processor {0} threw an exception. Continuing with the remaining processors.", processor.GetType().Name);
+                }
+                catch (Exception e)
+                {
+                    _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Error);
+                    _options.LogError(e, "Exception processor {0} threw an exception. The event will be dropped.", processor.GetType().Name);
+                    return SentryId.Empty;
+                }
             }
         }
 
-        if (SentryEventHelper.ProcessEvent(@event, scope.GetAllEventProcessors(), hint, _options) is not { } processedEvent)
+        if (SentryEventHelper.ProcessEvent(@event, scope.GetAllEventProcessors(), hint, _options, DataCategory.Error)
+            is not { } processedEvent)
         {
             return SentryId.Empty;  // Dropped by an event processor
         }
@@ -399,13 +445,92 @@ public class SentryClient : ISentryClient, IDisposable
             processedEvent.Redact();
         }
 
+        CaptureReplay(processedEvent, scope);
+
         var attachments = hint.Attachments.ToList();
-        var envelope = Envelope.FromEvent(processedEvent, _options.DiagnosticLogger, attachments, scope.SessionUpdate);
-        return CaptureEnvelope(envelope) ? processedEvent.EventId : SentryId.Empty;
+        var envelope = Envelope.FromEvent(processedEvent, attachments, scope.SessionUpdate, _options.DiagnosticLogger);
+        if (CaptureEnvelope(envelope))
+        {
+#if SENTRY_UNITY
+            @event.IsCaptured = true; // See SentryEvent.Unity.cs for more details.
+#endif
+            return processedEvent.EventId;
+        }
+        return SentryId.Empty;
     }
 
-    private IReadOnlyCollection<Exception>? ApplyExceptionFilters(Exception? exception)
+    // The DSC cached on the propagation context only has the replay that was active when it was created.
+    private void CaptureReplay(SentryEvent @event, Scope scope)
     {
+        var replaySession = _options.ReplaySession ?? ReplaySession.PlatformDefault;
+        if (replaySession is null)
+        {
+            return;
+        }
+
+        SentryId? replayId;
+        try
+        {
+            if (@event.SentryExceptions?.Any() == true)
+            {
+                replayId = replaySession.CaptureReplay(@event);
+                if (replayId is { } capturedId && capturedId != SentryId.Empty)
+                {
+                    SetMissingReplayId(scope.Transaction, capturedId);
+                }
+            }
+            else
+            {
+                replayId = replaySession.ActiveReplayId;
+            }
+        }
+        catch (Exception e)
+        {
+            _options.LogError(e, "Failed to capture the replay for event '{0}'.", @event.EventId);
+            return;
+        }
+
+        if (@event.DynamicSamplingContext is not { IsEmpty: false } dsc)
+        {
+            return;
+        }
+
+        var replayIdValue = replayId is { } id && id != SentryId.Empty ? id.ToString() : null;
+        dsc.Items.TryGetValue("replay_id", out var currentValue);
+        if (currentValue == replayIdValue)
+        {
+            return;
+        }
+
+        // The event's DSC is shared with the propagation context and queued envelopes, so the event gets its own copy.
+        dsc = dsc.Clone();
+        if (replayIdValue is not null)
+        {
+            dsc.SetReplayId(replayId!.Value);
+        }
+        else
+        {
+            dsc.RemoveReplayId();
+        }
+        @event.DynamicSamplingContext = dsc;
+    }
+
+    // Envelopes of earlier errors in the transaction may still hold its DSC, so the transaction gets a copy.
+    private static void SetMissingReplayId(ITransactionTracer? transaction, SentryId replayId)
+    {
+        if (transaction?.GetDynamicSamplingContext() is not { IsEmpty: false } dsc || dsc.Items.ContainsKey("replay_id"))
+        {
+            return;
+        }
+
+        dsc = dsc.Clone();
+        dsc.SetReplayId(replayId);
+        transaction.SetDynamicSamplingContext(dsc);
+    }
+
+    private IReadOnlyCollection<Exception>? ApplyExceptionFilters(Exception? exception, out bool filterThrew)
+    {
+        filterThrew = false;
         var filters = _options.ExceptionFilters;
         if (exception == null || filters == null || filters.Count == 0)
         {
@@ -413,21 +538,39 @@ public class SentryClient : ISentryClient, IDisposable
             return null;
         }
 
-        if (filters.Any(f => f.Filter(exception)))
+        foreach (var filter in filters)
         {
-            // The event should be filtered based on the given exception
-            return new[] { exception };
+            try
+            {
+                if (filter.Filter(exception))
+                {
+                    // The event should be filtered based on the given exception
+                    return new[] { exception };
+                }
+            }
+            catch (Exception e)
+            {
+                _options.ClientReportRecorder.RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Error);
+                _options.LogError(e, "Exception filter {0} threw an exception. The event will be dropped.", filter.GetType().Name);
+                filterThrew = true;
+                return null;
+            }
         }
 
         if (exception is AggregateException aggregate)
         {
             // Flatten the tree of aggregates such that all the inner exceptions are non-aggregates.
             var innerExceptions = aggregate.Flatten().InnerExceptions;
-            if (innerExceptions.All(e => ApplyExceptionFilters(e) != null))
+            foreach (var innerException in innerExceptions)
             {
-                // All inner exceptions matched a filter, so the event should be filtered.
-                return innerExceptions;
+                if (ApplyExceptionFilters(innerException, out filterThrew) == null)
+                {
+                    return null;
+                }
             }
+
+            // All inner exceptions matched a filter, so the event should be filtered.
+            return innerExceptions;
         }
 
         // The event should not be filtered.

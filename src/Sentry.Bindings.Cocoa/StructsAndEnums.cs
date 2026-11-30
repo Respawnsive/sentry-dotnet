@@ -4,24 +4,22 @@
 // If changes are required, update the script instead.
 // -----------------------------------------------------------------------------
 
-using System.Runtime.InteropServices;
-using Foundation;
+#nullable enable
+
+using System;
 using ObjCRuntime;
-using Sentry;
 
 namespace Sentry.CocoaSdk;
 
 [Native]
-internal enum SentryLogLevel : long
+internal enum SentryObjCAttachmentType : long
 {
-    None = 1,
-    Error,
-    Debug,
-    Verbose
+    EventAttachment = 0,
+    ViewHierarchy
 }
 
 [Native]
-internal enum SentryError : long
+internal enum SentryObjCErrorCode : long
 {
     UnknownError = -1,
     InvalidDsnError = 100,
@@ -37,17 +35,69 @@ internal enum SentryError : long
 }
 
 [Native]
-internal enum SentrySampleDecision : ulong
+internal enum SentryObjCFeedbackSource : long
 {
-    Undecided,
+    Widget = 0,
+    Custom
+}
+
+[Native]
+internal enum SentryObjCLastRunStatus : long
+{
+    Unknown = 0,
+    DidNotCrash,
+    DidCrash
+}
+
+[Native]
+internal enum SentryObjCLevel : ulong
+{
+    None = 0,
+    Debug,
+    Info,
+    Warning,
+    Error,
+    Fatal
+}
+
+[Native]
+internal enum SentryObjCLogLevel : long
+{
+    Trace = 0,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Fatal
+}
+
+[Native]
+internal enum SentryObjCProfileLifecycle : long
+{
+    Manual = 0,
+    Trace
+}
+
+[Native]
+internal enum SentryObjCReplayQuality : long
+{
+    Low = 0,
+    Medium,
+    High
+}
+
+[Native]
+internal enum SentryObjCSampleDecision : ulong
+{
+    Undecided = 0,
     Yes,
     No
 }
 
 [Native]
-internal enum SentrySpanStatus : ulong
+internal enum SentryObjCSpanStatus : ulong
 {
-    Undefined,
+    Undefined = 0,
     Ok,
     DeadlineExceeded,
     Unauthenticated,
@@ -68,82 +118,115 @@ internal enum SentrySpanStatus : ulong
 }
 
 [Native]
-internal enum SentryANRType : long
-{
-    FatalFullyBlocking = 0,
-    FatalNonFullyBlocking = 1,
-    FullyBlocking = 2,
-    NonFullyBlocking = 3,
-    Unknown = 4
-}
-
-[Native]
-internal enum SentryFeedbackSource : long
-{
-    Widget = 0,
-    Custom = 1
-}
-
-[Native]
-internal enum SentryLevel : ulong
-{
-    None = 0,
-    Debug = 1,
-    Info = 2,
-    Warning = 3,
-    Error = 4,
-    Fatal = 5
-}
-
-[Native]
-internal enum SentryStructuredLogLevel : long
-{
-    Trace = 0,
-    Debug = 1,
-    Info = 2,
-    Warn = 3,
-    Error = 4,
-    Fatal = 5
-}
-
-[Native]
-internal enum SentryProfileLifecycle : long
-{
-    Manual = 0,
-    Trace = 1
-}
-
-[Native]
-internal enum SentryReplayQuality : long
-{
-    Low = 0,
-    Medium = 1,
-    High = 2
-}
-
-[Native]
-internal enum SentryReplayType : long
-{
-    Session = 0,
-    Buffer = 1
-}
-
-[Native]
-internal enum SentrySessionStatus : ulong
-{
-    Ok = 0,
-    Exited = 1,
-    Crashed = 2,
-    Abnormal = 3
-}
-
-[Native]
-internal enum SentryTransactionNameSource : long
+internal enum SentryObjCTransactionNameSource : long
 {
     Custom = 0,
-    Url = 1,
-    Route = 2,
-    View = 3,
-    Component = 4,
-    Task = 5
+    Url,
+    Route,
+    View,
+    Component,
+    Task
+}
+
+[Native]
+internal enum SentryObjCRedactRegionType : long
+{
+    Redact = 0,
+    ClipOut,
+    ClipBegin,
+    ClipEnd,
+    RedactSwiftUI
+}
+
+[Flags]
+[Native]
+internal enum SentryObjCMetricKitDiagnosticReport : ulong
+{
+    None = 0x0,
+    Crash = 1uL << 0,
+    Hang = 1uL << 1,
+    CPUException = 1uL << 2,
+    DiskWriteException = 1uL << 3,
+    AppLaunch = 1uL << 4,
+    MemoryException = 1uL << 5
+}
+
+[Flags]
+internal enum SentryObjCMetricKitMetricReport : ulong
+{
+    None = 0x0,
+    CPUCumulativeTime = 1uL << 0,
+    CPUCumulativeInstructions = 1uL << 1,
+    GPUCumulativeTime = 1uL << 2,
+    AppTimeForeground = 1uL << 3,
+    AppTimeBackground = 1uL << 4,
+    AppTimeBackgroundAudio = 1uL << 5,
+    AppTimeBackgroundLocation = 1uL << 6,
+    NetworkWifiUpload = 1uL << 7,
+    NetworkWifiDownload = 1uL << 8,
+    NetworkCellularUpload = 1uL << 9,
+    NetworkCellularDownload = 1uL << 10,
+    DiskIOLogicalWrites = 1uL << 11,
+    LocationBestAccuracyTime = 1uL << 12,
+    LocationBestAccuracyForNavigationTime = 1uL << 13,
+    LocationNearestTenMetersTime = 1uL << 14,
+    LocationHundredMetersTime = 1uL << 15,
+    LocationKilometerTime = 1uL << 16,
+    LocationThreeKilometersTime = 1uL << 17,
+    MemoryPeakUsage = 1uL << 18,
+    MemoryAverageSuspended = 1uL << 19,
+    DisplayAveragePixelLuminance = 1uL << 20,
+    AnimationScrollHitchTimeRatio = 1uL << 21,
+    AnimationHitchTimeRatio = 1uL << 22,
+    DiskSpaceBinaryFileSize = 1uL << 23,
+    DiskSpaceBinaryFileCount = 1uL << 24,
+    DiskSpaceDataFileSize = 1uL << 25,
+    DiskSpaceDataFileCount = 1uL << 26,
+    DiskSpaceCacheFolderSize = 1uL << 27,
+    DiskSpaceCloneSize = 1uL << 28,
+    DiskSpaceTotalUsed = 1uL << 29,
+    DiskSpaceTotalCapacity = 1uL << 30,
+    ExitForegroundNormal = 1uL << 31,
+    ExitForegroundMemoryResourceLimit = 1uL << 32,
+    ExitForegroundBadAccess = 1uL << 33,
+    ExitForegroundAbnormal = 1uL << 34,
+    ExitForegroundIllegalInstruction = 1uL << 35,
+    ExitForegroundWatchdog = 1uL << 36,
+    ExitBackgroundNormal = 1uL << 37,
+    ExitBackgroundMemoryResourceLimit = 1uL << 38,
+    ExitBackgroundCPUResourceLimit = 1uL << 39,
+    ExitBackgroundMemoryPressure = 1uL << 40,
+    ExitBackgroundBadAccess = 1uL << 41,
+    ExitBackgroundAbnormal = 1uL << 42,
+    ExitBackgroundIllegalInstruction = 1uL << 43,
+    ExitBackgroundWatchdog = 1uL << 44,
+    ExitBackgroundSuspendedWithLockedFile = 1uL << 45,
+    ExitBackgroundTaskTimeout = 1uL << 46,
+    AnimationTotalHitchTime = 1uL << 47,
+    AnimationTotalAnimationTime = 1uL << 48,
+    MetalFramesPerSecond = 1uL << 49,
+    MetalFrameCount = 1uL << 50,
+    MetalActiveDrawingDuration = 1uL << 51,
+    LaunchTimeToFirstDraw = 1uL << 52,
+    LaunchResumeTime = 1uL << 53,
+    LaunchOptimizedTimeToFirstDraw = 1uL << 54,
+    LaunchExtended = 1uL << 55,
+    ResponsivenessHangTime = 1uL << 56,
+    CellularConditionTime = 1uL << 57,
+    All = (1uL << 58) - 0x1
+}
+
+[Native]
+internal enum SentryObjCMetricKitHangReportingMode : long
+{
+    Legacy = 0,
+    FlamegraphAttachment = 1
+}
+
+[Native]
+internal enum SentryObjCSwizzleMode : long
+{
+    Always = 0,
+    OncePerClass = 1,
+    OncePerClassAndSuperclasses = 2
 }

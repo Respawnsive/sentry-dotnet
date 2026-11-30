@@ -1,5 +1,6 @@
 using Sentry.Extensibility;
 using Sentry.Internal;
+using Sentry.Internal.DataCollection;
 using Sentry.Internal.OpenTelemetry;
 
 namespace Sentry;
@@ -50,11 +51,17 @@ public class SentryGraphQLHttpMessageHandler : SentryMessageHandler
         }
         request.SetFused(graphQlRequestContent);
 
+        if (_options?.DisableSentryTracing ?? false)
+        {
+            _options.LogDebug("Skipping span creation in SentryGraphQLHttpMessageHandler because OpenTelemetry is enabled");
+            return null;
+        }
+
         // Start a span that tracks this request
         // (may be null if transaction is not set on the scope)
         var span = _hub.GetSpan()?.StartChild(
             "http.client",
-            $"{method} {url}" // e.g. "GET https://example.com"
+            $"{method} {QueryStringFilter.RemoveQueryAndFragment(url)}" // e.g. "GET https://example.com"
         );
         span?.SetOrigin(GraphQlOrigin);
         span?.SetExtra(OtelSemanticConventions.AttributeHttpRequestMethod, method);
@@ -71,7 +78,7 @@ public class SentryGraphQLHttpMessageHandler : SentryMessageHandler
         var graphqlInfo = response.RequestMessage?.GetFused<GraphQLRequestContent>();
         var breadcrumbData = new Dictionary<string, string>
         {
-            {"url", url},
+            {"url", QueryStringFilter.FilterUrl(url)},
             {"method", method},
             {"status_code", ((int) response.StatusCode).ToString()}
         };

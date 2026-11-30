@@ -55,6 +55,21 @@ public class GlobalSessionManagerTests
     }
 
     [Fact]
+    public void StartSession_ScopeOverridesEnvironment_UsesScopeEnvironment()
+    {
+        // Arrange
+        _fixture.Options.Environment = "default";
+        var scope = new Scope(_fixture.Options) { Environment = "override" };
+        var sut = new GlobalSessionManager(_fixture.Options, _fixture.Clock, getCurrentScope: () => scope);
+
+        // Act
+        var sessionUpdate = sut.StartSession();
+
+        // Assert
+        sessionUpdate?.Environment.Should().Be("override");
+    }
+
+    [Fact]
     public void StartSession_CacheDirectoryProvided_InstallationIdFileCreated()
     {
         // Arrange
@@ -261,45 +276,28 @@ public class GlobalSessionManagerTests
     }
 
     [Fact]
-    public void TryRecoverPersistedSession_FileNotFoundException_LogDebug()
+    public void TryRecoverPersistedSession_NoSessionFile_LogDebug()
     {
         // Arrange
+        _fixture.PersistedSessionProvider = _ => throw new UnreachableException("Unexpected attempt to read a file that does not exist.");
         var sut = _fixture.GetSut();
-        sut = new GlobalSessionManager(
-            _fixture.Options,
-            persistedSessionProvider: _ => throw new FileNotFoundException());
 
         // Act
         sut.TryRecoverPersistedSession();
 
         // Assert
-        _fixture.Logger.Entries.Should().Contain(e => e.Level == SentryLevel.Debug);
-    }
-
-    [Fact]
-    public void TryRecoverPersistedSession_DirectoryNotFoundException_LogDebug()
-    {
-        // Arrange
-        var sut = _fixture.GetSut();
-        sut = new GlobalSessionManager(
-            _fixture.Options,
-            persistedSessionProvider: _ => throw new DirectoryNotFoundException());
-
-        // Act
-        sut.TryRecoverPersistedSession();
-
-        // Assert
-        _fixture.Logger.Entries.Should().Contain(e => e.Level == SentryLevel.Debug);
+        _fixture.Logger.Entries.Should().Contain(e =>
+            e.Level == SentryLevel.Debug
+            && e.Message.Contains("A persisted session file was not found"));
     }
 
     [Fact]
     public void TryRecoverPersistedSession_EndOfStreamException_LogError()
     {
         // Arrange
+        _fixture.PersistedSessionProvider = _ => throw new EndOfStreamException();
         var sut = _fixture.GetSut();
-        sut = new GlobalSessionManager(
-            _fixture.Options,
-            persistedSessionProvider: _ => throw new EndOfStreamException());
+        sut.StartSession();
 
         // Act
         sut.TryRecoverPersistedSession();
@@ -391,6 +389,7 @@ public class GlobalSessionManagerTests
             pausedTimestamp);
 
         var sut = _fixture.GetSut();
+        sut.StartSession();
 
         // Act
         var persistedSessionUpdate = sut.TryRecoverPersistedSession();
@@ -412,6 +411,7 @@ public class GlobalSessionManagerTests
             pausedTimestamp);
 
         var sut = _fixture.GetSut();
+        sut.StartSession();
 
         // Act
         var persistedSessionUpdate = sut.TryRecoverPersistedSession();
@@ -494,6 +494,38 @@ public class GlobalSessionManagerTests
         persistedSessionUpdate.Should().BeNull();
     }
 
+    [Fact]
+    public void TryRecoverPersistedSession_AlreadyRecovered_ReturnsNull()
+    {
+        // Arrange
+        var sut = _fixture.GetSut();
+        sut.StartSession();
+        sut.TryRecoverPersistedSession();
+
+        // Act
+        var persistedSessionUpdate = sut.TryRecoverPersistedSession();
+
+        // Assert
+        persistedSessionUpdate.Should().BeNull();
+    }
+
+    [Fact]
+    public void TryRecoverPersistedSession_UnreadableFile_DeletesFile()
+    {
+        // Arrange
+        _fixture.PersistedSessionProvider = _ => throw new EndOfStreamException();
+        var sut = _fixture.GetSut();
+        sut.StartSession();
+        var filePath = Path.Combine(_fixture.Options.TryGetDsnSpecificCacheDirectoryPath()!, ".session");
+        _fixture.Options.FileSystem.FileExists(filePath).Should().BeTrue();
+
+        // Act
+        sut.TryRecoverPersistedSession();
+
+        // Assert
+        _fixture.Options.FileSystem.FileExists(filePath).Should().BeFalse();
+    }
+
     public SessionUpdate TryRecoverPersistedSessionWithExceptionOnLastRun()
     {
         // Arrange
@@ -568,6 +600,7 @@ public class GlobalSessionManagerTests
             pendingUnhandled: true);
 
         var sut = _fixture.GetSut();
+        sut.StartSession();
 
         // Act
         var persistedSessionUpdate = sut.TryRecoverPersistedSession();
@@ -588,6 +621,7 @@ public class GlobalSessionManagerTests
             pendingUnhandled: true);
 
         var sut = _fixture.GetSut();
+        sut.StartSession();
 
         // Act
         var persistedSessionUpdate = sut.TryRecoverPersistedSession();
@@ -609,6 +643,7 @@ public class GlobalSessionManagerTests
             pendingUnhandled: true);
 
         var sut = _fixture.GetSut();
+        sut.StartSession();
 
         // Act
         var persistedSessionUpdate = sut.TryRecoverPersistedSession();
@@ -693,4 +728,145 @@ public class GlobalSessionManagerTests
             DateTimeOffset.Now,
             1,
             null);
+
+    [Fact]
+    public void PauseSession_AlreadyPaused_KeepsFirstPauseTimestamp()
+    {
+        // Arrange
+        var start = DateTimeOffset.Now;
+        _fixture.Clock.GetUtcNow().Returns(start);
+        var sut = _fixture.GetSut();
+        sut.StartSession();
+        sut.PauseSession();
+        _fixture.Clock.GetUtcNow().Returns(start.AddSeconds(10));
+
+        // Act
+        sut.PauseSession();
+
+        // Assert
+        var recovered = sut.TryRecoverPersistedSession();
+        recovered.Should().NotBeNull();
+        recovered!.Timestamp.Should().Be(start);
+    }
+
+    [Fact]
+    public void ResumeSession_WithinInterval_PersistsSessionWithoutPause()
+    {
+        // Arrange
+        var start = DateTimeOffset.Now;
+        _fixture.Clock.GetUtcNow().Returns(start);
+        var sut = _fixture.GetSut();
+        sut.StartSession();
+        sut.PauseSession();
+        _fixture.Clock.GetUtcNow().Returns(start.AddSeconds(1));
+
+        // Act
+        var updates = sut.ResumeSession();
+
+        // Assert
+        updates.Should().BeEmpty();
+        var recovered = sut.TryRecoverPersistedSession();
+        recovered.Should().NotBeNull();
+        recovered!.EndStatus.Should().Be(SessionEndStatus.Abnormal);
+    }
+
+    [Fact]
+    public void ResumeSession_BeyondInterval_EndsSessionAtPauseTimestampAndStartsNewOne()
+    {
+        // Arrange
+        var start = DateTimeOffset.Now;
+        _fixture.Clock.GetUtcNow().Returns(start);
+        var sut = _fixture.GetSut();
+        var initial = sut.StartSession();
+        sut.PauseSession();
+        _fixture.Clock.GetUtcNow().Returns(start + _fixture.Options.AutoSessionTrackingInterval);
+
+        // Act
+        var updates = sut.ResumeSession();
+
+        // Assert
+        updates.Should().HaveCount(2);
+        updates[0].Id.Should().Be(initial!.Id);
+        updates[0].EndStatus.Should().Be(SessionEndStatus.Exited);
+        updates[0].Timestamp.Should().Be(start);
+        updates[1].Id.Should().NotBe(initial.Id);
+        updates[1].IsInitial.Should().BeTrue();
+    }
+
+    [Fact]
+    public void ResumeSession_NotPaused_LogsDebug()
+    {
+        // Arrange
+        var sut = _fixture.GetSut();
+        sut.StartSession();
+
+        // Act
+        var updates = sut.ResumeSession();
+
+        // Assert
+        updates.Should().BeEmpty();
+        _fixture.Logger.Entries.Should().Contain(e =>
+            e.Level == SentryLevel.Debug && e.Message.Contains("hasn't been paused"));
+    }
+
+    [Fact]
+    public void StartSession_WhilePaused_NewSessionCanBePaused()
+    {
+        // Arrange
+        var start = DateTimeOffset.Now;
+        _fixture.Clock.GetUtcNow().Returns(start);
+        var sut = _fixture.GetSut();
+        sut.StartSession();
+        sut.PauseSession();
+        sut.StartSession();
+        _fixture.Clock.GetUtcNow().Returns(start.AddSeconds(5));
+
+        // Act
+        sut.PauseSession();
+
+        // Assert
+        var recovered = sut.TryRecoverPersistedSession();
+        recovered.Should().NotBeNull();
+        recovered!.EndStatus.Should().Be(SessionEndStatus.Exited);
+        recovered.Timestamp.Should().Be(start.AddSeconds(5));
+    }
+
+    [Fact]
+    public void TryRecoverPersistedSession_ErrorReported_KeepsErrorCount()
+    {
+        // Arrange
+        var sut = _fixture.GetSut();
+        sut.StartSession();
+        sut.ReportError();
+
+        // Act
+        var recovered = sut.TryRecoverPersistedSession();
+
+        // Assert
+        recovered.Should().NotBeNull();
+        recovered!.EndStatus.Should().Be(SessionEndStatus.Abnormal);
+        recovered.ErrorCount.Should().Be(1);
+    }
+
+    [Fact]
+    public void TryRecoverPersistedSession_ErrorReportedWhilePaused_EndsAsExitedWithErrorCount()
+    {
+        // Arrange
+        var start = DateTimeOffset.Now;
+        _fixture.Clock.GetUtcNow().Returns(start);
+        var sut = _fixture.GetSut();
+        sut.StartSession();
+        sut.PauseSession();
+        _fixture.Clock.GetUtcNow().Returns(start.AddSeconds(5));
+        sut.ReportError();
+
+        // Act
+        var recovered = sut.TryRecoverPersistedSession();
+
+        // Assert
+        recovered.Should().NotBeNull();
+        recovered!.EndStatus.Should().Be(SessionEndStatus.Exited);
+        recovered.ErrorCount.Should().Be(1);
+        recovered.Timestamp.Should().Be(start);
+    }
 }

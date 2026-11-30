@@ -66,5 +66,105 @@ public class RuntimeMarshalManagedExceptionIntegrationTests
 
         _fixture.Runtime.Received().MarshalManagedException += sut.Handle;
     }
+
+    [Theory]
+    [InlineData(MarshalManagedExceptionMode.Default)]
+    [InlineData(MarshalManagedExceptionMode.ThrowObjectiveCException)]
+    [InlineData(MarshalManagedExceptionMode.Abort)]
+    public void Handle_Mono_AbortingMode_IgnoresSigabrt(MarshalManagedExceptionMode mode)
+    {
+        _fixture.Runtime.IsMono.Returns(true);
+        var sut = _fixture.GetSut();
+        sut.Register(_fixture.Hub, SentryOptions);
+
+        sut.Handle(this, new MarshalManagedExceptionEventArgs { Exception = new Exception(), ExceptionMode = mode });
+
+        _fixture.Runtime.Received(1).IgnoreNextSignal(6);
+    }
+
+    [Fact]
+    public void Handle_ThrowObjectiveCException_ChangesModeToAbort()
+    {
+        var sut = _fixture.GetSut();
+        sut.Register(_fixture.Hub, SentryOptions);
+        var args = new MarshalManagedExceptionEventArgs { Exception = new Exception(), ExceptionMode = MarshalManagedExceptionMode.ThrowObjectiveCException };
+
+        sut.Handle(this, args);
+
+        Assert.Equal(MarshalManagedExceptionMode.Abort, args.ExceptionMode);
+    }
+
+    [Theory]
+    [InlineData(MarshalManagedExceptionMode.Disable)]
+    [InlineData(MarshalManagedExceptionMode.UnwindNativeCode)]
+    public void Handle_Mono_NonAbortingMode_DoesNotIgnoreSigabrt(MarshalManagedExceptionMode mode)
+    {
+        _fixture.Runtime.IsMono.Returns(true);
+        var sut = _fixture.GetSut();
+        sut.Register(_fixture.Hub, SentryOptions);
+
+        sut.Handle(this, new MarshalManagedExceptionEventArgs { Exception = new Exception(), ExceptionMode = mode });
+
+        _fixture.Runtime.DidNotReceive().IgnoreNextSignal(Arg.Any<int>());
+    }
+
+    [Theory]
+    [InlineData(MarshalManagedExceptionMode.Default)]
+    [InlineData(MarshalManagedExceptionMode.Disable)]
+    [InlineData(MarshalManagedExceptionMode.UnwindNativeCode)]
+    [InlineData(MarshalManagedExceptionMode.ThrowObjectiveCException)]
+    [InlineData(MarshalManagedExceptionMode.Abort)]
+    public void Handle_CoreCLR_AnyMode_IgnoresSigabrt(MarshalManagedExceptionMode mode)
+    {
+        _fixture.Runtime.IsMono.Returns(false);
+        var sut = _fixture.GetSut();
+        sut.Register(_fixture.Hub, SentryOptions);
+
+        sut.Handle(this, new MarshalManagedExceptionEventArgs { Exception = new Exception(), ExceptionMode = mode });
+
+        _fixture.Runtime.Received(1).IgnoreNextSignal(6);
+    }
+
+    [Theory]
+    [InlineData(true, MarshalManagedExceptionMode.UnwindNativeCode)]
+    [InlineData(false, MarshalManagedExceptionMode.ThrowObjectiveCException)]
+    public void Handle_EscapedNativeScopeCallback_ReturnsExceptionToCaller(bool isMono, MarshalManagedExceptionMode expectedMode)
+    {
+        _fixture.Runtime.IsMono.Returns(isMono);
+        var sut = _fixture.GetSut();
+        sut.Register(_fixture.Hub, SentryOptions);
+        var args = new MarshalManagedExceptionEventArgs { Exception = new Exception(), ExceptionMode = MarshalManagedExceptionMode.Default };
+
+        CocoaScope.Configure(_ => { }, configureNativeScope: _ => sut.Handle(this, args));
+
+        _fixture.Hub.DidNotReceive().CaptureEvent(Arg.Any<SentryEvent>());
+        Assert.Equal(expectedMode, args.ExceptionMode);
+        _fixture.Runtime.DidNotReceive().IgnoreNextSignal(Arg.Any<int>());
+    }
+
+    [Fact]
+    public void Handle_CaptureThrows_LeavesModeUnchanged()
+    {
+        _fixture.Hub.When(hub => hub.CaptureEvent(Arg.Any<SentryEvent>())).Do(_ => throw new InvalidOperationException());
+        var sut = _fixture.GetSut();
+        sut.Register(_fixture.Hub, SentryOptions);
+        var args = new MarshalManagedExceptionEventArgs { Exception = new Exception(), ExceptionMode = MarshalManagedExceptionMode.Default };
+
+        sut.Handle(this, args);
+
+        Assert.Equal(MarshalManagedExceptionMode.Default, args.ExceptionMode);
+        _fixture.Runtime.DidNotReceive().IgnoreNextSignal(Arg.Any<int>());
+    }
+
+    [Fact]
+    public void Handle_NoException_DoesNotIgnoreSigabrt()
+    {
+        var sut = _fixture.GetSut();
+        sut.Register(_fixture.Hub, SentryOptions);
+
+        sut.Handle(this, new MarshalManagedExceptionEventArgs());
+
+        _fixture.Runtime.DidNotReceive().IgnoreNextSignal(Arg.Any<int>());
+    }
 }
 #endif

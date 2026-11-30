@@ -1,9 +1,10 @@
 using Sentry.Extensibility;
+using Sentry.Internal.Extensions;
 using Sentry.Reflection;
 
 namespace Sentry.Internal;
 
-internal class MainSentryEventProcessor : ISentryEventProcessor
+internal class MainSentryEventProcessor : ISentryEventProcessor, ISdkProcessor
 {
     internal const string CultureInfoKey = "Current Culture";
     internal const string CurrentUiCultureKey = "Current UI Culture";
@@ -17,10 +18,6 @@ internal class MainSentryEventProcessor : ISentryEventProcessor
 
     private readonly SentryOptions _options;
     internal Func<ISentryStackTraceFactory> SentryStackTraceFactoryAccessor { get; }
-
-    internal string? Release => _options.SettingLocator.GetRelease();
-
-    internal string? Distribution => _options.Distribution;
 
     public MainSentryEventProcessor(
         SentryOptions options,
@@ -80,14 +77,12 @@ internal class MainSentryEventProcessor : ISentryEventProcessor
         }
 
         @event.Level ??= SentryLevel.Error;
-        @event.Release ??= Release;
-        @event.Distribution ??= Distribution;
 
         // If there's no current thread on the event and there is no exception with a stack trace, get the current stack trace
         if (@event.Exception?.StackTrace is null && @event.SentryThreads?.Any(t => t.Current == true) != true)
         {
             var stackTrace = @event.SentryExceptions?.FirstOrDefault()?.Stacktrace
-                            ?? SentryStackTraceFactoryAccessor().Create();
+                            ?? SentryStackTraceFactoryAccessor().TryCreate(_options);
             if (stackTrace != null)
             {
                 var currentThread = Thread.CurrentThread;

@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <Description>MAUI and Community Toolkit integration for Sentry - Open-source error tracking that helps developers monitor and fix crashes in real time.</Description>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFramework>$(PreviousTfm)</TargetFramework>
 
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -11,15 +11,14 @@
     <!-- Skip warnings about including Microsoft.Maui.Controls... that should be done from the application -->
     <SkipValidateMauiImplicitPackageReferences>true</SkipValidateMauiImplicitPackageReferences>
     <RootNamespace>Sentry.Maui.CommunityToolkit.Mvvm</RootNamespace>
-    <AssemblyName>Rsp.$(MSBuildProjectName)</AssemblyName>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0"/>
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Sentry.Maui\Sentry.Maui.csproj" />
+    <ProjectReference Include="..\Sentry.Maui\Sentry.Maui.csproj"/>
   </ItemGroup>
 
   <ItemGroup>

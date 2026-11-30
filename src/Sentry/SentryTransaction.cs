@@ -2,7 +2,6 @@ using Sentry.Extensibility;
 using Sentry.Internal;
 using Sentry.Internal.Extensions;
 using Sentry.Protocol;
-using Sentry.Protocol.Metrics;
 
 namespace Sentry;
 
@@ -187,7 +186,6 @@ public class SentryTransaction : ITransactionData, ISentryJsonSerializable
 
     // Not readonly because of deserialization
     private SentrySpan[] _spans = Array.Empty<SentrySpan>();
-    private readonly MetricsSummary? _metricsSummary;
 
     /// <summary>
     /// Flat list of spans within this transaction.
@@ -275,10 +273,6 @@ public class SentryTransaction : ITransactionData, ISentryJsonSerializable
             SampleRate = transactionTracer.SampleRate;
             DynamicSamplingContext = transactionTracer.DynamicSamplingContext;
             TransactionProfiler = transactionTracer.TransactionProfiler;
-            if (transactionTracer.HasMetrics)
-            {
-                _metricsSummary = new MetricsSummary(transactionTracer.MetricsSummary);
-            }
         }
     }
 
@@ -409,7 +403,6 @@ public class SentryTransaction : ITransactionData, ISentryJsonSerializable
         writer.WriteStringDictionaryIfNotEmpty("tags", _tags!);
         writer.WriteArrayIfNotEmpty("spans", _spans, logger);
         writer.WriteDictionaryIfNotEmpty("measurements", _measurements, logger);
-        writer.WriteSerializableIfNotNull("_metrics_summary", _metricsSummary, logger);
 
         writer.WriteEndObject();
     }
@@ -423,8 +416,8 @@ public class SentryTransaction : ITransactionData, ISentryJsonSerializable
         var name = json.GetProperty("transaction").GetStringOrThrow();
         var nameSource = json.GetPropertyOrNull("transaction_info")?.GetPropertyOrNull("source")?
             .GetString()?.ParseEnum<TransactionNameSource>() ?? TransactionNameSource.Custom;
-        var startTimestamp = json.GetProperty("start_timestamp").GetDateTimeOffset();
-        var endTimestamp = json.GetPropertyOrNull("timestamp")?.GetDateTimeOffset();
+        var startTimestamp = json.GetProperty("start_timestamp").GetTimestamp();
+        var endTimestamp = json.GetPropertyOrNull("timestamp")?.GetTimestamp();
         var level = json.GetPropertyOrNull("level")?.GetString()?.ParseEnum<SentryLevel>();
         var platform = json.GetPropertyOrNull("platform")?.GetString();
         var release = json.GetPropertyOrNull("release")?.GetString();
@@ -436,7 +429,7 @@ public class SentryTransaction : ITransactionData, ISentryJsonSerializable
         var sdk = json.GetPropertyOrNull("sdk")?.Pipe(SdkVersion.FromJson) ?? new SdkVersion();
         var fingerprint = json.GetPropertyOrNull("fingerprint")?
             .EnumerateArray().Select(j => j.GetString()!).ToArray();
-        var breadcrumbs = json.GetPropertyOrNull("breadcrumbs")?
+        var breadcrumbs = json.GetValuesArrayOrNull("breadcrumbs")?
             .EnumerateArray().Select(Breadcrumb.FromJson).ToList() ?? new();
         var extra = json.GetPropertyOrNull("extra")?
             .GetDictionaryOrNull() ?? new();

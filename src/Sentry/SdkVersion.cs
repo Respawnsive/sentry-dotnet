@@ -1,4 +1,5 @@
 using Sentry.Extensibility;
+using Sentry.Internal;
 using Sentry.Internal.Extensions;
 using Sentry.Reflection;
 
@@ -19,8 +20,8 @@ public sealed class SdkVersion : ISentryJsonSerializable
 
     internal static SdkVersion Instance => InstanceLazy.Value;
 
-    internal ConcurrentBag<SentryPackage> InternalPackages { get; set; } = new();
-    internal ConcurrentBag<string> Integrations { get; set; } = new();
+    internal ConcurrentBagLite<SentryPackage> InternalPackages { get; set; } = new();
+    internal ConcurrentBagLite<string> Integrations { get; set; } = new();
 
     /// <summary>
     /// SDK packages.
@@ -60,6 +61,20 @@ public sealed class SdkVersion : ISentryJsonSerializable
 
     internal void AddPackage(SentryPackage package)
         => InternalPackages.Add(package);
+
+    internal void CopyTo(SdkVersion other)
+    {
+        if (Name is not null && Version is not null)
+        {
+            other.Name = Name;
+            other.Version = Version;
+        }
+
+        foreach (var package in InternalPackages)
+        {
+            other.AddPackage(package);
+        }
+    }
 
     /// <summary>
     /// Add an integration used in the SDK.
@@ -104,8 +119,8 @@ public sealed class SdkVersion : ISentryJsonSerializable
 
         return new SdkVersion
         {
-            InternalPackages = new ConcurrentBag<SentryPackage>(packages),
-            Integrations = new ConcurrentBag<string>(integrations),
+            InternalPackages = new ConcurrentBagLite<SentryPackage>(packages),
+            Integrations = new ConcurrentBagLite<string>(integrations),
             Name = name,
             Version = version
         };

@@ -23,6 +23,20 @@ public class SentryLogTests
     }
 
     [Fact]
+    public void Create_Default_HasMinimalSpecification()
+    {
+        var log = new SentryLog(Timestamp, TraceId, (SentryLogLevel)24, "message");
+
+        log.Timestamp.Should().Be(Timestamp);
+        log.TraceId.Should().Be(TraceId);
+        log.Level.Should().Be((SentryLogLevel)24);
+        log.Message.Should().Be("message");
+        log.Template.Should().BeNull();
+        log.Parameters.Should().BeEmpty();
+        log.SpanId.Should().BeNull();
+    }
+
+    [Fact]
     public void Protocol_Default_VerifyAttributes()
     {
         var options = new SentryOptions
@@ -30,11 +44,9 @@ public class SentryLogTests
             Environment = "my-environment",
             Release = "my-release",
         };
-        var sdk = new SdkVersion
-        {
-            Name = "Sentry.Test.SDK",
-            Version = "1.2.3-test+Sentry"
-        };
+        var scope = new Scope(options);
+        scope.Sdk.Name = "Sentry.Test.SDK";
+        scope.Sdk.Version = "1.2.3-test+Sentry";
 
         var log = new SentryLog(Timestamp, TraceId, (SentryLogLevel)24, "message")
         {
@@ -43,7 +55,7 @@ public class SentryLogTests
             SpanId = SpanId,
         };
         log.SetAttribute("attribute", "value");
-        log.SetDefaultAttributes(options, sdk);
+        log.SetDefaultAttributes(options, scope);
 
         log.Timestamp.Should().Be(Timestamp);
         log.TraceId.Should().Be(TraceId);
@@ -54,20 +66,133 @@ public class SentryLogTests
         log.SpanId.Should().Be(SpanId);
 
         // should only show up in sdk integrations
-        log.TryGetAttribute("sentry.origin", out object origin).Should().BeFalse();
+        log.Attributes.ShouldNotContain<string>("sentry.origin");
 
-        log.TryGetAttribute("attribute", out object attribute).Should().BeTrue();
-        attribute.Should().Be("value");
-        log.TryGetAttribute("sentry.environment", out string environment).Should().BeTrue();
-        environment.Should().Be(options.Environment);
-        log.TryGetAttribute("sentry.release", out string release).Should().BeTrue();
-        release.Should().Be(options.Release);
-        log.TryGetAttribute("sentry.sdk.name", out string name).Should().BeTrue();
-        name.Should().Be(sdk.Name);
-        log.TryGetAttribute("sentry.sdk.version", out string version).Should().BeTrue();
-        version.Should().Be(sdk.Version);
-        log.TryGetAttribute("not-found", out object notFound).Should().BeFalse();
-        notFound.Should().BeNull();
+        log.Attributes.ShouldContain<string>("attribute", "value");
+        log.Attributes.ShouldContain<string>("sentry.environment", options.Environment);
+        log.Attributes.ShouldContain<string>("sentry.release", options.Release);
+        log.Attributes.ShouldContain<string>("sentry.sdk.name", scope.Sdk.Name);
+        log.Attributes.ShouldContain<string>("sentry.sdk.version", scope.Sdk.Version);
+        log.Attributes.ShouldNotContain<object>("not-found");
+    }
+
+    [Fact]
+    public void SetDefaultAttributes_EmptyScopeSdk_UsesSdkInstance()
+    {
+        var options = new SentryOptions();
+        var log = new SentryLog(Timestamp, TraceId, SentryLogLevel.Info, "message");
+
+        // A console app does not populate scope.Sdk, so its Name and Version stay null.
+        // The log must still carry the SDK name and version (see #5352).
+        log.SetDefaultAttributes(options, new Scope(options));
+
+        SdkVersion.Instance.Version.Should().NotBeNullOrWhiteSpace();
+        log.Attributes.ShouldContain("sentry.sdk.name", Constants.SdkName);
+        log.Attributes.ShouldContain("sentry.sdk.version", SdkVersion.Instance.Version);
+    }
+
+    [Fact]
+    public void SetDefaultAttributes_ScopeSdkNameOnly_KeepsIntegrationName()
+    {
+        var options = new SentryOptions();
+        var scope = new Scope(options);
+        scope.Sdk.Name = "sentry.dotnet.serilog";
+
+        var log = new SentryLog(Timestamp, TraceId, SentryLogLevel.Info, "message");
+
+        // An integration sets the name but its version can be null. The fallback must not relabel it
+        // with the default SDK name; only a fully unset SDK gets the default (see #5483).
+        log.SetDefaultAttributes(options, scope);
+
+        log.Attributes.ShouldContain("sentry.sdk.name", "sentry.dotnet.serilog");
+        log.Attributes.ShouldNotContain<string>("sentry.sdk.version");
+    }
+
+    [Fact]
+    public void SetDefaultAttributes_InitPathSetsSdk_UsesInitPathSdk()
+    {
+        var options = new SentryOptions();
+        options.SetSdk("sentry.dotnet.test", new SdkVersion { Name = "Sentry.Test", Version = "1.2.3" });
+        var log = new SentryLog(Timestamp, TraceId, SentryLogLevel.Info, "message");
+
+        log.SetDefaultAttributes(options, new Scope(options));
+
+        log.Attributes.ShouldContain("sentry.sdk.name", "sentry.dotnet.test");
+        log.Attributes.ShouldContain("sentry.sdk.version", "1.2.3");
+    }
+
+    [Fact]
+    public void SetDefaultAttributes_ScopeEnvironment_OverridesDefault()
+    {
+        var options = new SentryOptions { Environment = "default" };
+        var log = new SentryLog(Timestamp, TraceId, SentryLogLevel.Info, "message");
+
+        log.SetDefaultAttributes(options, new Scope(options) { Environment = "override" });
+
+        log.Attributes.ShouldContain("sentry.environment", "override");
+    }
+
+    [Fact]
+    public void SetDefaultAttributes_OptionsServerName_SetsServerAddress()
+    {
+        var options = new SentryOptions { ServerName = "my-server" };
+        var log = new SentryLog(Timestamp, TraceId, SentryLogLevel.Info, "message");
+
+        log.SetDefaultAttributes(options, new Scope(options));
+
+        log.Attributes.ShouldContain("server.address", "my-server");
+    }
+
+    [Fact]
+    public void SetDefaultAttributes_SendDefaultPii_SetsServerAddressToMachineName()
+    {
+        var options = new SentryOptions { SendDefaultPii = true };
+        var log = new SentryLog(Timestamp, TraceId, SentryLogLevel.Info, "message");
+
+        log.SetDefaultAttributes(options, new Scope(options));
+
+        log.Attributes.ShouldContain("server.address", Environment.MachineName);
+    }
+
+    [Fact]
+    public void SetDefaultAttributes_NoServerNameNoPii_OmitsServerAddress()
+    {
+        var options = new SentryOptions();
+        var log = new SentryLog(Timestamp, TraceId, SentryLogLevel.Info, "message");
+
+        log.SetDefaultAttributes(options, new Scope(options));
+
+        log.Attributes.ShouldNotContain<string>("server.address");
+    }
+
+    [Fact]
+    public void SetDefaultAttributes_ScopeUser_SetsUserAttributes()
+    {
+        var options = new SentryOptions();
+        var scope = new Scope(options)
+        {
+            User = new SentryUser { Id = "user-id", Username = "user-name", Email = "user@example.com" },
+        };
+        var log = new SentryLog(Timestamp, TraceId, SentryLogLevel.Info, "message");
+
+        log.SetDefaultAttributes(options, scope);
+
+        log.Attributes.ShouldContain("user.id", "user-id");
+        log.Attributes.ShouldContain("user.name", "user-name");
+        log.Attributes.ShouldContain("user.email", "user@example.com");
+    }
+
+    [Fact]
+    public void SetDefaultAttributes_NoScopeUser_OmitsUserAttributes()
+    {
+        var options = new SentryOptions();
+        var log = new SentryLog(Timestamp, TraceId, SentryLogLevel.Info, "message");
+
+        log.SetDefaultAttributes(options, new Scope(options));
+
+        log.Attributes.ShouldNotContain<string>("user.id");
+        log.Attributes.ShouldNotContain<string>("user.name");
+        log.Attributes.ShouldNotContain<string>("user.email");
     }
 
     [Theory]
@@ -104,7 +229,7 @@ public class SentryLogTests
         };
 
         var log = new SentryLog(Timestamp, TraceId, SentryLogLevel.Trace, "message");
-        log.SetDefaultAttributes(options, new SdkVersion());
+        log.SetDefaultAttributes(options, new Scope(options));
 
         var envelope = Envelope.FromLog(new StructuredLog([log]));
 
@@ -153,6 +278,14 @@ public class SentryLogTests
                 "sentry.release": {
                   "value": "my-release",
                   "type": "string"
+                },
+                "sentry.sdk.name": {
+                  "value": "{{SdkVersion.Instance.Name}}",
+                  "type": "string"
+                },
+                "sentry.sdk.version": {
+                  "value": "{{SdkVersion.Instance.Version}}",
+                  "type": "string"
                 }
               }
             }
@@ -182,7 +315,10 @@ public class SentryLogTests
         log.SetAttribute("boolean-attribute", true);
         log.SetAttribute("integer-attribute", 3);
         log.SetAttribute("double-attribute", 4.4);
-        log.SetDefaultAttributes(options, new SdkVersion { Name = "Sentry.Test.SDK", Version = "1.2.3-test+Sentry" });
+        var scope = new Scope(options);
+        scope.Sdk.Name = "Sentry.Test.SDK";
+        scope.Sdk.Version = "1.2.3-test+Sentry";
+        log.SetDefaultAttributes(options, scope);
 
         var envelope = EnvelopeItem.FromLog(new StructuredLog([log]));
 
@@ -405,58 +541,6 @@ public class SentryLogTests
             entry => entry.Message.Should().Match("*System.Collections.Generic.KeyValuePair`2[System.String,System.String]*is not supported*ToString*"),
             entry => entry.Message.Should().Match("*null*is not supported*ignored*")
         );
-    }
-
-    [Fact]
-    public void GetTraceIdAndSpanId_WithActiveSpan_HasBothTraceIdAndSpanId()
-    {
-        // Arrange
-        var span = Substitute.For<ISpan>();
-        span.TraceId.Returns(SentryId.Create());
-        span.SpanId.Returns(Sentry.SpanId.Create());
-
-        var hub = Substitute.For<IHub>();
-        hub.GetSpan().Returns(span);
-
-        // Act
-        SentryLog.GetTraceIdAndSpanId(hub, out var traceId, out var spanId);
-
-        // Assert
-        traceId.Should().Be(span.TraceId);
-        spanId.Should().Be(span.SpanId);
-    }
-
-    [Fact]
-    public void GetTraceIdAndSpanId_WithoutActiveSpan_HasOnlyTraceIdButNoSpanId()
-    {
-        // Arrange
-        var hub = Substitute.For<IHub>();
-        hub.GetSpan().Returns((ISpan)null);
-
-        var scope = new Scope();
-        hub.SubstituteConfigureScope(scope);
-
-        // Act
-        SentryLog.GetTraceIdAndSpanId(hub, out var traceId, out var spanId);
-
-        // Assert
-        traceId.Should().Be(scope.PropagationContext.TraceId);
-        spanId.Should().BeNull();
-    }
-
-    [Fact]
-    public void GetTraceIdAndSpanId_WithoutIds_ShouldBeUnreachable()
-    {
-        // Arrange
-        var hub = Substitute.For<IHub>();
-        hub.GetSpan().Returns((ISpan)null);
-
-        // Act
-        SentryLog.GetTraceIdAndSpanId(hub, out var traceId, out var spanId);
-
-        // Assert
-        traceId.Should().Be(SentryId.Empty);
-        spanId.Should().BeNull();
     }
 }
 

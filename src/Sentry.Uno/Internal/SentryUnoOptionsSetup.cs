@@ -25,9 +25,6 @@ internal sealed class SentryUnoOptionsSetup : IConfigureOptions<SentryUnoOptions
         // NOTE: Anything set here will overwrite options set by the user.
         //       For option defaults that can be changed, use the constructor in SentryUnoOptions instead.
 
-        // We'll initialize the SDK in SentryUnoInitializer
-        options.InitializeSdk = false;
-
         // Global Mode makes sense for client apps
         options.IsGlobalModeEnabled = true;
 

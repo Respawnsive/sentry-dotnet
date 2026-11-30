@@ -463,6 +463,7 @@ public class SentrySpanProcessorTests : ActivitySourceTests
         using (new AssertionScope())
         {
             transaction.Contexts.Response.StatusCode.Should().Be(404);
+            transaction.Data.Should().Contain(OtelSemanticConventions.AttributeHttpResponseStatusCode, 404);
         }
     }
 
@@ -919,6 +920,71 @@ public class SentrySpanProcessorTests : ActivitySourceTests
     }
 
     [Fact]
+    public void PruneFilteredSpans_UnsampledSpanWithRecordedActivity_NotPruned()
+    {
+        // Arrange — Sentry drops the transaction (TracesSampleRate = 0), but OTel still records the Activity.
+        // CreateChildSpan produces an UnsampledSpan. PruneFilteredSpans must not remove it prematurely,
+        // otherwise OnEnd (which fires because Recorded = true) logs a "Span not found" error.
+        _fixture.Options.Instrumenter = Instrumenter.OpenTelemetry;
+        _fixture.Options.TracesSampleRate = 0.0;
+        var sut = _fixture.GetSut();
+
+        using var parent = Tracer.StartActivity("Parent");
+        sut.OnStart(parent!);
+
+        using var child = Tracer.StartActivity("Child");
+        sut.OnStart(child!);
+
+        sut._map.TryGetValue(child!.SpanId, out var span).Should().BeTrue();
+        span.Should().BeOfType<UnsampledSpan>();
+
+        // Act
+        sut.PruneFilteredSpans(true);
+
+        // Assert — the UnsampledSpan is still live (Recorded = true), so it must not be pruned.
+        sut._map.TryGetValue(child.SpanId, out _).Should().BeTrue();
+    }
+
+    [Fact]
+    public void PruneFilteredSpans_GarbageCollectedActivity_Pruned()
+    {
+        // Arrange
+        _fixture.Options.Instrumenter = Instrumenter.OpenTelemetry;
+        var sut = _fixture.GetSut();
+
+        // Simulate a span whose fused activity has been GC'd (GetFused<Activity>() returns null).
+        // This can happen when a filtered activity is short-lived and collected before PruneFilteredSpans runs.
+        var spanId = ActivitySpanId.CreateRandom();
+        var orphanedSpan = Substitute.For<ISpan>();
+        sut._map[spanId] = orphanedSpan;
+
+        // Act
+        sut.PruneFilteredSpans(true);
+
+        // Assert
+        Assert.False(sut._map.TryGetValue(spanId, out _));
+    }
+
+    [Fact]
+    public void OnStart_FusesActivityWeakly()
+    {
+        // Arrange
+        _fixture.Options.Instrumenter = Instrumenter.OpenTelemetry;
+        var sut = _fixture.GetSut();
+
+        using var activity = Tracer.StartActivity("test")!;
+
+        // Act
+        sut.OnStart(activity);
+
+        // The Activity must be fused via a WeakReference, not strongly. A strong reference is pinned by
+        // _map, which prevents GC and defeats PruneFilteredSpans, leaking never-ended spans.
+        sut._map.TryGetValue(activity.SpanId, out var span).Should().BeTrue();
+        span.GetFused<WeakReference<Activity>>("Activity").Should().NotBeNull();
+        span.GetFused<Activity>("Activity").Should().BeNull("the Activity must not be fused with a strong reference");
+    }
+
+    [Fact]
     public void PruneFilteredSpans_RecentlyPruned_DoesNothing()
     {
         // Arrange
@@ -964,5 +1030,123 @@ public class SentrySpanProcessorTests : ActivitySourceTests
         operation.Should().Be("http.client");
         description.Should().Be("POST https://example.com/foo");
         source.Should().Be(TransactionNameSource.Custom);
+    }
+
+    [Fact]
+    public void ParseOtelSpanDescription_HttpClientUrlWithQuery_ExcludesQuery()
+    {
+        var data = Tracer.StartActivity("test op", ActivityKind.Client)!;
+        var attributes = new Dictionary<string, object>()
+        {
+            [OtelSemanticConventions.AttributeHttpRequestMethod] = "GET",
+            [OtelSemanticConventions.AttributeUrlFull] = "https://example.com/foo?token=abc#top",
+        };
+
+        var (_, description, _) = SentrySpanProcessor.ParseOtelSpanDescription(data, attributes);
+
+        description.Should().Be("GET https://example.com/foo");
+    }
+
+    [Theory]
+    [InlineData("/?token=abc", "GET /", TransactionNameSource.Route)]
+    [InlineData("/foo?token=abc", "GET /foo", TransactionNameSource.Url)]
+    public void ParseOtelSpanDescription_HttpTargetWithQuery_ExcludesQuery(
+        string target, string expectedDescription, TransactionNameSource expectedSource)
+    {
+        var data = Tracer.StartActivity("test op", ActivityKind.Server)!;
+        var attributes = new Dictionary<string, object>()
+        {
+            [OtelSemanticConventions.AttributeHttpRequestMethod] = "GET",
+            [OtelSemanticConventions.AttributeHttpTarget] = target,
+        };
+
+        var (_, description, source) = SentrySpanProcessor.ParseOtelSpanDescription(data, attributes);
+
+        description.Should().Be(expectedDescription);
+        source.Should().Be(expectedSource);
+    }
+
+    [Fact]
+    public void OnEnd_SpanWithSensitiveUrlAttributes_FiltersQueryParameterValues()
+    {
+        // Arrange
+        _fixture.Options.Instrumenter = Instrumenter.OpenTelemetry;
+        var sut = _fixture.GetSut();
+
+        using var parent = Tracer.StartActivity(name: "transaction")!;
+        sut.OnStart(parent);
+
+        var tags = new Dictionary<string, object>
+        {
+            { OtelSemanticConventions.AttributeUrlFull, "https://example.com/api/users?token=abc123&q=a%20b%26c&page=5" },
+            { OtelSemanticConventions.AttributeHttpUrl, "https://example.com/api/users?token=abc123" },
+            { OtelSemanticConventions.AttributeHttpTarget, "/api/users?token=abc123" },
+            { OtelSemanticConventions.AttributeUrlQuery, "token=abc123&q=a%20b%26c&page=5" },
+        };
+        var data = Tracer.StartActivity(name: "span", kind: ActivityKind.Client, parentContext: default, tags)!;
+        sut.OnStart(data);
+        sut._map.TryGetValue(data.SpanId, out var span);
+
+        // Act
+        sut.OnEnd(data);
+
+        // Assert
+        var extra = ((SpanTracer)span!).Extra;
+        extra[OtelSemanticConventions.AttributeUrlFull].Should()
+            .Be("https://example.com/api/users?token=[Filtered]&q=a%20b%26c&page=5");
+        extra[OtelSemanticConventions.AttributeHttpUrl].Should().Be("https://example.com/api/users?token=[Filtered]");
+        extra[OtelSemanticConventions.AttributeHttpTarget].Should().Be("/api/users?token=[Filtered]");
+        extra[OtelSemanticConventions.AttributeUrlQuery].Should().Be("token=[Filtered]&q=a%20b%26c&page=5");
+    }
+
+    [Fact]
+    public void ParseOtelSpanDescription_HttpServer()
+    {
+        // Arrange
+        var data = Tracer.StartActivity("test op", ActivityKind.Server)!;
+        var attributes = new Dictionary<string, object>()
+        {
+            [OtelSemanticConventions.AttributeHttpRequestMethod] = "GET",
+            [OtelSemanticConventions.AttributeHttpRoute] = "/foo/{id}",
+        };
+
+        // Act
+        var (operation, description, source) = SentrySpanProcessor.ParseOtelSpanDescription(data, attributes);
+
+        // Assert
+        operation.Should().Be("http.server");
+        description.Should().Be("GET /foo/{id}");
+        source.Should().Be(TransactionNameSource.Route);
+    }
+
+    [Fact]
+    public void OnStart_WithExistingTransactionOnScope_DoesNotOverwriteExistingTransaction()
+    {
+        // Arrange
+        _fixture.Options.Instrumenter = Instrumenter.OpenTelemetry;
+        var sut = _fixture.GetSut();
+
+        var parentContext = new TransactionContext("Program", "Main")
+        {
+            Instrumenter = Instrumenter.OpenTelemetry,
+        };
+        var parent = _fixture.Hub.StartTransaction(parentContext);
+        _fixture.Hub.ConfigureScope(scope => scope.Transaction = parent);
+
+        using var data = Tracer.StartActivity("TestActivity");
+
+        // Act
+        sut.OnStart(data!);
+
+        // Assert
+        data.ParentSpanId.Should().Be(default(ActivitySpanId), $"{nameof(data)} should be a new root Activity, not a child Activity");
+        Assert.True(sut._map.TryGetValue(data.SpanId, out var span));
+        span.Should().BeOfType<TransactionTracer>($"{nameof(data)} should be a new root Transaction, not a child Span");
+
+        object scopeTransaction = null;
+        _fixture.Hub.ConfigureScope(scope => scopeTransaction = scope.Transaction);
+
+        scopeTransaction.Should().BeSameAs(parent,
+            "CreateRootSpan should not overwrite an already-set Scope.Transaction");
     }
 }

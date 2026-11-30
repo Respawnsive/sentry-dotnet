@@ -1,3 +1,4 @@
+#if !NETFRAMEWORK
 using Sentry.Internal.DiagnosticSource;
 using static Sentry.Internal.DiagnosticSource.SentrySqlListener;
 
@@ -120,11 +121,10 @@ public class SentrySqlListenerTests
                 }));
 
         // Assert
-        var spans = fixture.Spans.Where(s => s.Operation != "abc");
+        var spans = fixture.Spans.Where(s => s.Operation != "abc").ToList();
         Assert.NotEmpty(spans);
 
-        var firstSpan = fixture.Spans.OrderByDescending(x => x.StartTimestamp).First();
-        Assert.True(GetValidator(key)(firstSpan));
+        Assert.True(GetValidator(key)(spans[0]));
     }
 
     [Theory]
@@ -587,6 +587,40 @@ public class SentrySqlListenerTests
         fixture.Logger.Entries.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(false, "SELECT * FROM [Order Details 2] WHERE [Email] = N'jane@example.com' AND [Id] > 42")]
+    [InlineData(true, "SELECT * FROM [Order Details 2] WHERE [Email] = ? AND [Id] > ?")]
+    public void OnNext_DataCollection_SanitizesCommandTextOnlyWhenConfigured(bool configureDataCollection, string expectedDescription)
+    {
+        // Arrange
+        var fixture = new Fixture();
+        var options = new SentryOptions();
+        if (configureDataCollection)
+        {
+            options.ConfigureDataCollection(_ => { });
+        }
+        var listener = new SentrySqlListener(fixture.Hub, options);
+        var operationId = Guid.NewGuid();
+        var connectionId = Guid.NewGuid();
+
+        // Act
+        listener.OnNext(new(SqlMicrosoftBeforeExecuteCommand, new { OperationId = operationId, ConnectionId = connectionId }));
+        listener.OnNext(
+            new(SqlMicrosoftAfterExecuteCommand,
+                new
+                {
+                    OperationId = operationId,
+                    ConnectionId = connectionId,
+                    Command = new
+                    {
+                        CommandText = "SELECT * FROM [Order Details 2] WHERE [Email] = N'jane@example.com' AND [Id] > 42"
+                    }
+                }));
+
+        // Assert
+        fixture.Spans.Single().Description.Should().Be(expectedDescription);
+    }
+
     [Fact]
     public void OnNext_HappyPathWithError_TransactionWithErroredCommand()
     {
@@ -686,3 +720,5 @@ public class SentrySqlListenerTests
         Assert.False(exceptionReceived);
     }
 }
+
+#endif

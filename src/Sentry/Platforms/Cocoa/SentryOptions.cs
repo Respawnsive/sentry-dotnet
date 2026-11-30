@@ -69,23 +69,6 @@ public partial class SentryOptions
         public bool EnableAppHangTracking { get; set; } = false;
 
         /// <summary>
-        /// IMPORTANT: This feature is experimental and may have bugs.
-        /// <br/>
-        /// As of version 8.39.0-beta.1 of the sentry-cocoa SDK, you can enable AppHangsV2, which is available on iOS and tvOS.
-        /// The main difference is that AppHangsV2 differentiates between fully-blocking and non-fully-blocking
-        /// app hangs, which you might choose to ignore. A fully-blocking app hang is when the main thread is stuck
-        /// completely, and the app can't render a single frame.
-        /// A non-fully-blocking app hang is when the app appears stuck to the user, but can still render a few frames.
-        /// Fully-blocking app hangs are more actionable because the stacktrace shows the exact blocking location on
-        /// the main thread. Non-fully-blocking app hangs can have a stacktrace that doesn't highlight the exact
-        /// blocking location, since the main thread isn't completely blocked.
-        /// </summary>
-        /// <remarks>
-        /// See https://docs.sentry.io/platforms/apple/configuration/app-hangs/#app-hangs-v2
-        /// </remarks>
-        public bool EnableAppHangTrackingV2 { get; set; } = false;
-
-        /// <summary>
         /// When enabled, the SDK adds breadcrumbs for various system events.
         /// The default value is <c>true</c> (enabled).
         /// </summary>
@@ -126,6 +109,19 @@ public partial class SentryOptions
         /// See https://docs.sentry.io/platforms/apple/performance/instrumentation/automatic-instrumentation/#file-io-instrumentation
         /// </remarks>
         public bool EnableFileIOTracing { get; set; } = true;
+
+        /// <summary>
+        /// When enabled, the SDK inspects memory near the crash site and includes any string contents it
+        /// finds in the crash event. These contents appear as the message subtitle beneath the issue title
+        /// in Sentry.
+        /// The default value is <c>false</c> (disabled).
+        /// </summary>
+        /// <remarks>
+        /// Disabled by default because the inspected memory can contain PII or security-relevant data.
+        /// Enabling this option opts back in to the pre-9.24.0 Cocoa SDK behaviour.
+        /// See https://github.com/getsentry/sentry-cocoa/issues/8571
+        /// </remarks>
+        public bool EnableMemoryIntrospection { get; set; } = false;
 
         /// <summary>
         /// When enabled, the SDK adds breadcrumbs for each network request
@@ -237,22 +233,7 @@ public partial class SentryOptions
         /// </summary>
         public bool EnableTracing { get; set; } = false;
 
-        internal List<string>? InAppExcludes { get; private set; }
         internal List<string>? InAppIncludes { get; private set; }
-
-        /// <summary>
-        /// Add prefix to exclude from 'InApp' stacktrace list by the Cocoa SDK.
-        /// Note that this uses iOS module names, not .NET namespaces.
-        /// </summary>
-        /// <param name="prefix">The string used to filter the stacktrace to be excluded from InApp.</param>
-        /// <remarks>
-        /// https://docs.sentry.io/platforms/apple/configuration/options/#in-app-exclude
-        /// </remarks>
-        public void AddInAppExclude(string prefix)
-        {
-            InAppExcludes ??= new List<string>();
-            InAppExcludes.Add(prefix);
-        }
 
         /// <summary>
         /// Add prefix to include as in 'InApp' stacktrace by the Cocoa SDK.
@@ -284,38 +265,6 @@ public partial class SentryOptions
         /// </summary>
         public class NativeSentryReplayOptions
         {
-            /// <summary>
-            /// <para>
-            /// Forces enabling of session replay in unreliable environments.
-            /// </para>
-            /// <para>
-            /// Due to internal changes with the release of Liquid Glass on iOS 26.0, the masking of text and images can
-            /// not be reliably guaranteed. Therefore the SDK uses a defensive programming approach to disable the
-            /// session replay integration by default, unless the environment is detected as reliable.
-            /// </para>
-            /// <para>
-            /// Indicators for reliable environments include:
-            /// <list type="bullet">
-            ///   <item>
-            ///     <description>Running on an older version of iOS that doesn't have Liquid Glass (iOS 18 or earlier)</description>
-            ///   </item>
-            ///   <item>
-            ///     <description><c>UIDesignRequiresCompatibility</c> is explicitly set to <c>YES</c> in <c>Info.plist</c></description>
-            ///   </item>
-            ///   <item>
-            ///     <description>The app was built with Xcode &lt; 26.0 (DTXcode &lt; 2600)</description>
-            ///   </item>
-            /// </list>
-            /// </para>
-            /// <para>
-            /// Important: This flag allows to re-enable the session replay integration on iOS 26.0 and later, but please be aware that text and images may not be masked as expected.
-            /// </para>
-            /// </summary>
-            /// <remarks>
-            /// See https://github.com/getsentry/sentry-cocoa/issues/6389
-            /// </remarks>
-            public bool EnableSessionReplayInUnreliableEnvironment { get; set; } = false;
-
             /// <summary>
             /// The sample rate for sessions that had an error or crash.
             /// Value must be between 0.0 and 1.0.

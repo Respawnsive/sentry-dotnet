@@ -8,6 +8,10 @@ namespace Sentry.OpenTelemetry;
 /// </summary>
 public static class SentryOptionsExtensions
 {
+    internal const string ObsoleteUseOpenTelemetry =
+        "Use UseOtlp from the Sentry.OpenTelemetry.Exporter package instead. " +
+        "This method will be removed in future versions.";
+
     /// <summary>
     /// Enables OpenTelemetry instrumentation with Sentry
     /// </summary>
@@ -24,17 +28,21 @@ public static class SentryOptionsExtensions
     ///         could wrap this in a <see cref="CompositeTextMapPropagator"/> if you needed other propagators as well.
     ///     </para>
     /// </param>
-    public static void UseOpenTelemetry(
-        this SentryOptions options,
-        TracerProviderBuilder traceProviderBuilder,
-        TextMapPropagator? defaultTextMapPropagator = null
-        )
+    /// <param name="disableSentryTracing">Whether to disable traces created using Sentry's tracing instrumentation.
+    /// It's recommended that you set this to <c>true</c> since mixing OpenTelemetry and Sentry traces may yield
+    /// unexpected results. It is <c>false</c> by default for backward compatibility only.
+    /// </param>
+    /// <remarks>
+    /// The user and span attributes this integration collects don't follow
+    /// <see cref="SentryOptions.ConfigureDataCollection"/>. It sets the user from ASP.NET Core only when
+    /// <see cref="SentryOptions.SendDefaultPii"/> is <c>true</c>, replaces sensitive URL query values on spans using the
+    /// default deny list, and sends all other span attributes as they are.
+    /// </remarks>
+    [Obsolete(ObsoleteUseOpenTelemetry)]
+    public static void UseOpenTelemetry(this SentryOptions options, TracerProviderBuilder traceProviderBuilder,
+        TextMapPropagator? defaultTextMapPropagator = null, bool disableSentryTracing = false)
     {
-        options.Instrumenter = Instrumenter.OpenTelemetry;
-        options.AddTransactionProcessor(
-            new OpenTelemetryTransactionProcessor()
-            );
-
+        options.UseOpenTelemetry(disableSentryTracing);
         traceProviderBuilder.AddSentry(defaultTextMapPropagator);
     }
 
@@ -46,12 +54,18 @@ public static class SentryOptionsExtensions
     /// to ensure OpenTelemetry sends trace information to Sentry.
     /// </para>
     /// </summary>
-    /// <param name="options"><see cref="SentryOptions"/> instance</param>
-    public static void UseOpenTelemetry(this SentryOptions options)
+    /// <param name="options">The <see cref="SentryOptions"/> instance.</param>
+    /// <param name="disableSentryTracing">Whether to disable traces created using Sentry's tracing instrumentation.
+    /// It's recommended that you set this to <c>true</c> since mixing OpenTelemetry and Sentry traces may yield
+    /// unexpected results. It is <c>false</c> by default for backward compatibility only.
+    /// </param>
+    [Obsolete(ObsoleteUseOpenTelemetry)]
+    public static void UseOpenTelemetry(this SentryOptions options, bool disableSentryTracing = false)
     {
         options.Instrumenter = Instrumenter.OpenTelemetry;
+        options.DisableSentryTracing = disableSentryTracing;
         options.AddTransactionProcessor(
             new OpenTelemetryTransactionProcessor()
-            );
+        );
     }
 }

@@ -20,9 +20,13 @@ public class RequestBodyExtractionDispatcher : IRequestPayloadExtractor
     /// <param name="sizeSwitch">The max request size to capture.</param>
     public RequestBodyExtractionDispatcher(IEnumerable<IRequestPayloadExtractor> extractors, SentryOptions options, Func<RequestSize> sizeSwitch)
     {
-        Extractors = extractors ?? throw new ArgumentNullException(nameof(extractors));
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        _sizeSwitch = sizeSwitch ?? throw new ArgumentNullException(nameof(sizeSwitch));
+        ArgumentNullException.ThrowIfNull(extractors);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(sizeSwitch);
+
+        Extractors = extractors;
+        _options = options;
+        _sizeSwitch = sizeSwitch;
     }
 
     /// <summary>
@@ -35,6 +39,12 @@ public class RequestBodyExtractionDispatcher : IRequestPayloadExtractor
         // Not to throw on code that ignores nullability warnings.
         if (request.IsNull())
         {
+            return null;
+        }
+
+        if (!_options.DataCollectionResolver.IncomingRequestBody)
+        {
+            _options.LogDebug("Skipping request body extraction because DataCollection.HttpBodies excludes IncomingRequest.");
             return null;
         }
 

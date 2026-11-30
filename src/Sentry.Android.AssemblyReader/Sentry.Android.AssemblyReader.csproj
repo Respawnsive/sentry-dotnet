@@ -3,7 +3,6 @@
   <PropertyGroup>
     <TargetFrameworks>$(PreviousTfm);$(LatestTfm)</TargetFrameworks>
     <Description>.NET assembly reader for Android</Description>
-    <AssemblyName>Rsp.$(MSBuildProjectName)</AssemblyName>
   </PropertyGroup>
 
   <ItemGroup>
@@ -28,7 +27,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Folder Include="ElfSharp\" />
+    <Compile Update="V2\StoreReader.Classes.cs">
+      <DependentUpon>StoreReader.cs</DependentUpon>
+    </Compile>
   </ItemGroup>
 
 </Project>

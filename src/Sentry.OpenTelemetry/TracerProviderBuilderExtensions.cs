@@ -11,10 +11,22 @@ namespace Sentry.OpenTelemetry;
 /// </summary>
 public static class TracerProviderBuilderExtensions
 {
+    internal const string ObsoleteAddSentry =
+        "Use AddSentryOtlpExporter from the Sentry.OpenTelemetry.Exporter package instead. " +
+        "This method will be removed in future versions.";
+
     /// <summary>
-    /// Ensures OpenTelemetry trace information is sent to Sentry.
+    /// <para>
+    /// Ensures OpenTelemetry trace information is sent to Sentry. OpenTelemetry spans will be converted to Sentry spans
+    /// using a span processor.
+    /// </para>
+    /// <para>
+    /// Note that if you use this method to configure the trace builder, you will also need to call
+    /// <see cref="SentryOptionsExtensions.UseOpenTelemetry(SentryOptions, bool)"/> when initialising Sentry, for Sentry
+    /// to work properly with OpenTelemetry.
+    /// </para>
     /// </summary>
-    /// <param name="tracerProviderBuilder"><see cref="TracerProviderBuilder"/>.</param>
+    /// <param name="tracerProviderBuilder">The <see cref="TracerProviderBuilder"/>.</param>
     /// <param name="defaultTextMapPropagator">
     ///     <para>The default TextMapPropagator to be used by OpenTelemetry.</para>
     ///     <para>
@@ -27,7 +39,15 @@ public static class TracerProviderBuilderExtensions
     ///     </para>
     /// </param>
     /// <returns>The supplied <see cref="TracerProviderBuilder"/> for chaining.</returns>
-    public static TracerProviderBuilder AddSentry(this TracerProviderBuilder tracerProviderBuilder, TextMapPropagator? defaultTextMapPropagator = null)
+    /// <remarks>
+    /// The user and span attributes this integration collects don't follow
+    /// <see cref="SentryOptions.ConfigureDataCollection"/>. It sets the user from ASP.NET Core only when
+    /// <see cref="SentryOptions.SendDefaultPii"/> is <c>true</c>, replaces sensitive URL query values on spans using the
+    /// default deny list, and sends all other span attributes as they are.
+    /// </remarks>
+    [Obsolete(ObsoleteAddSentry)]
+    public static TracerProviderBuilder AddSentry(this TracerProviderBuilder tracerProviderBuilder,
+        TextMapPropagator? defaultTextMapPropagator = null)
     {
         defaultTextMapPropagator ??= new SentryPropagator();
         Sdk.SetDefaultTextMapPropagator(defaultTextMapPropagator);
@@ -36,7 +56,7 @@ public static class TracerProviderBuilderExtensions
 
     internal static BaseProcessor<Activity> ImplementationFactory(IServiceProvider services)
     {
-        List<IOpenTelemetryEnricher> enrichers = new();
+        List<IOpenTelemetryEnricher> enrichers = [];
 
         // AspNetCoreEnricher
         var userFactory = services.GetService<ISentryUserFactory>();

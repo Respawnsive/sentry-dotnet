@@ -6,13 +6,59 @@ on:
       - main
       - release/*
   pull_request:
-    paths-ignore:
-      - "**.md"
+    paths:
+      # Core SDK (transitive dependency of all mobile packages)
+      - 'src/Sentry/**'
+      - 'src/Sentry.Extensions.Logging/**'
+      - 'src/Sentry.Compiler.Extensions/**'
+      - 'src/Sentry.Analyzers/**'
+      # Mobile-specific packages
+      - 'src/Sentry.Maui/**'
+      - 'src/Sentry.Maui.CommunityToolkit.Mvvm/**'
+      - 'src/Sentry.Bindings.Android/**'
+      - 'src/Sentry.Bindings.Cocoa/**'
+      - 'src/Sentry.Android.AssemblyReader/**'
+      # Device test app and test projects that run on device
+      - 'test/Sentry.Maui.Device.TestApp/**'
+      - 'test/Sentry.Tests/**'
+      - 'test/Sentry.Extensions.Logging.Tests/**'
+      - 'test/Sentry.Maui.Tests/**'
+      - 'test/Sentry.Maui.CommunityToolkit.Mvvm.Tests/**'
+      - 'test/Sentry.Android.AssemblyReader.Tests/**'
+      - 'test/Sentry.Testing/**'
+      - 'test/Sentry.Testing.CrashableApp/**'
+      - 'test/AndroidTestApp/**'
+      # Referenced by Sentry.Maui.Tests
+      - 'src/Sentry.Extensions.Hosting/**'
+      # Integration tests
+      - 'integration-test/android.Tests.ps1'
+      - 'integration-test/ios.Tests.ps1'
+      - 'integration-test/maui-device/**'
+      - 'integration-test/common.ps1'
+      - 'integration-test/Directory.Build.*'
+      # Native libraries and modules
+      - 'lib/sentrysupplemental/**'
+      - 'lib/sentry-android-supplemental/**'
+      - 'modules/sentry-native/**'
+      - 'modules/sentry-cocoa/**'
+      # Build configuration (affects all builds)
+      - 'global.json'
+      - 'Directory.Build.props'
+      - 'Directory.Build.targets'
+      - 'src/Directory.Build.*'
+      - 'test/Directory.Build.*'
+      - '.editorconfig'
+      - 'nuget.config'
+      # Scripts and CI
+      - 'scripts/device-test.ps1'
+      - 'scripts/device-test-utils.ps1'
+      - '.github/workflows/device-tests-ios.yml'
+      - '.github/actions/**'
   workflow_dispatch:
 
 jobs:
   ios-tests:
-    runs-on: macos-15
+    runs-on: xcode-27
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_NOLOGO: 1
@@ -21,15 +67,23 @@ jobs:
     steps:
       - name: Cancel Previous Runs
         if: github.ref_name != 'main' && !startsWith(github.ref_name, 'release/')
-        uses: styfle/cancel-workflow-action@85880fa0301c86cca9da44039ee3bb12d3bedbfa # 0.12.1
+        uses: styfle/cancel-workflow-action@d07a454dad7609a92316b57b23c9ccfd4f59af66 # 0.13.1
 
       - name: Checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
       - name: Setup Environment
         uses: ./.github/actions/environment
+        with:
+          projects: test/Sentry.Maui.Device.TestApp/Sentry.Maui.Device.TestApp.csproj
+
+      - name: Restore Cocoa SDK
+        id: cocoa
+        uses: ./.github/actions/restore-cocoa-sdk
+        with:
+          restore-on-release: true
 
       - name: Build iOS Test App
         run: pwsh ./scripts/device-test.ps1 ios -Build
@@ -38,33 +92,67 @@ jobs:
         id: first-test-run
         continue-on-error: true
         timeout-minutes: 40
-        run: pwsh scripts/device-test.ps1 ios -Run
+        run: pwsh scripts/device-test.ps1 ios -Run -Verbose
 
       - name: Retry Tests (if previous failed to run)
         if: steps.first-test-run.outcome == 'failure'
         timeout-minutes: 40
-        run: pwsh scripts/device-test.ps1 ios -Run
+        run: pwsh scripts/device-test.ps1 ios -Run -Verbose
+
+      - name: Upload results
+        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device-test-ios-results
+          path: test_output
+
+  # The integration tests build and run their own app, so they run next to the device tests instead of after them
+  ios-integration-tests:
+    runs-on: xcode-27
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      NO_ANDROID: true
+      NO_MACCATALYST: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Environment
+        uses: ./.github/actions/environment
+        with:
+          projects: integration-test/maui-device/Sentry.Maui.Device.IntegrationTestApp.csproj
+
+      - name: Restore Cocoa SDK
+        id: cocoa
+        uses: ./.github/actions/restore-cocoa-sdk
+        with:
+          restore-on-release: true
+
+      # ios.Tests.ps1 skips every case unless a simulator is already booted. In the ios-tests job, xharness boots it.
+      - name: Boot the iOS Simulator
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          . ./scripts/device-test-utils.ps1
+          $udid = Get-IosSimulatorUdid -Verbose
+          if (-not $udid) { throw 'No iOS simulator found' }
+          xcrun simctl bootstatus $udid -b
+          if ($LASTEXITCODE -ne 0) { throw "Couldn't boot simulator $udid" }
 
       - name: Run Integration Tests
         id: first-integration-test-run
         continue-on-error: true
         timeout-minutes: 40
-        uses: getsentry/github-workflows/sentry-cli/integration-test@a5e409bd5bad4c295201cdcfe862b17c50b29ab7 # v2.14.1
+        uses: getsentry/github-workflows/sentry-cli/integration-test@36529d71129a14967bea1fb81bcaf2a5943cf877 # 3.5.0
         with:
           path: integration-test/ios.Tests.ps1
 
       - name: Retry Integration Tests (if previous failed to run)
         if: steps.first-integration-test-run.outcome == 'failure'
         timeout-minutes: 40
-        uses: getsentry/github-workflows/sentry-cli/integration-test@a5e409bd5bad4c295201cdcfe862b17c50b29ab7 # v2.14.1
+        uses: getsentry/github-workflows/sentry-cli/integration-test@36529d71129a14967bea1fb81bcaf2a5943cf877 # 3.5.0
         with:
           path: integration-test/ios.Tests.ps1
-
-      - name: Upload results
-        if: success() || failure()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: device-test-ios-results
-          path: |
-            test_output
-            integration-test/mobile-app/test_output

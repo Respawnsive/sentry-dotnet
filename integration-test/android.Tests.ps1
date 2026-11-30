@@ -1,7 +1,12 @@
+param(
+    [string] $dotnet_version = "net10.0"
+)
+
 # This file contains test cases for https://pester.dev/
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . $PSScriptRoot/pester.ps1
+. $PSScriptRoot/common.ps1
 . $PSScriptRoot/../scripts/device-test-utils.ps1
 
 BeforeDiscovery {
@@ -12,13 +17,29 @@ BeforeDiscovery {
     $script:emulator = Get-AndroidEmulatorId
 }
 
-Describe 'MAUI app (<tfm>, <configuration>)' -ForEach @(
-    @{ tfm = "net9.0-android35.0"; configuration = "Release" }
-    @{ tfm = "net9.0-android35.0"; configuration = "Debug" }
-) -Skip:(-not $script:emulator) {
+# CoreCLR runs on every framework we still support. Mono is tested only where it is supported:
+# as of .NET 11 preview 6 CoreCLR is the only runtime for MAUI mobile apps and the UseMonoRuntime
+# property was removed, so net11.0 is CoreCLR-only. See
+# https://devblogs.microsoft.com/dotnet/coreclr-progress-and-mono-timeline-dotnet-maui/
+$cases = @(
+    @{ configuration = 'Release'; runtime = 'coreclr' }
+    @{ configuration = 'Debug';   runtime = 'coreclr' }
+)
+if ([version]($dotnet_version -replace '^net', '') -lt [version]'11.0') {
+    $cases += @(
+        @{ configuration = 'Release'; runtime = 'mono' }
+        @{ configuration = 'Debug';   runtime = 'mono' }
+    )
+}
+Describe 'MAUI app (<dotnet_version>, <configuration>, <runtime>)' -ForEach $cases -Skip:(-not $script:emulator) {
     BeforeAll {
+        $tfm = "$dotnet_version-android$(GetAndroidTpv $dotnet_version)"
+
         Remove-Item -Path "$PSScriptRoot/mobile-app" -Recurse -Force -ErrorAction SilentlyContinue
-        Copy-Item -Path "$PSScriptRoot/net9-maui" -Destination "$PSScriptRoot/mobile-app" -Recurse -Force
+        # Note: maui-device, not maui-app. cli.Tests.ps1 generates a fresh app from the
+        # MAUI template at integration-test/maui-app and deletes whatever is there first, so
+        # this source app must not share that name.
+        Copy-Item -Path "$PSScriptRoot/maui-device" -Destination "$PSScriptRoot/mobile-app" -Recurse -Force
         Push-Location $PSScriptRoot/mobile-app
 
         # replace {{SENTRY_DSN}} in MauiProgram.cs
@@ -30,6 +51,21 @@ Describe 'MAUI app (<tfm>, <configuration>)' -ForEach @(
         $rid = "android-$arch"
 
         Write-Host "::group::Build Sentry.Maui.Device.IntegrationTestApp.csproj"
+        $useMonoRuntime = if ($runtime -eq 'mono') { 'true' } else { 'false' }
+        # Set UseMonoRuntime on the app project, scoped to the framework under test, rather than
+        # passing it with -p. As a global property it reaches every framework in the graph during
+        # restore, and it has to be set at restore time so the right runtime pack is downloaded
+        # (NETSDK1112).
+        #
+        # Set UseMonoRuntime on the app project, scoped to the framework under test, rather than
+        # passing it with -p. As a global property it reaches every framework in the graph during
+        # restore - including net11.0-android, where the SDK rejects it (NETSDK1242) - and it has
+        # to be set at restore time so the right runtime pack is downloaded (NETSDK1112).
+        (Get-Content Sentry.Maui.Device.IntegrationTestApp.csproj) `
+            -replace '<UseMaui>true</UseMaui>', ("<UseMaui>true</UseMaui>`n    " + `
+                "<UseMonoRuntime Condition=`"'`$(TargetFramework)' == '$tfm'`">$useMonoRuntime</UseMonoRuntime>") `
+        | Set-Content Sentry.Maui.Device.IntegrationTestApp.csproj
+
         dotnet build Sentry.Maui.Device.IntegrationTestApp.csproj `
             --configuration $configuration `
             --framework $tfm `
@@ -126,9 +162,9 @@ Describe 'MAUI app (<tfm>, <configuration>)' -ForEach @(
 
         Dump-ServerErrors -Result $result
         $result.HasErrors() | Should -BeFalse
-        $result.Envelopes() | Should -AnyElementMatch "`"type`":`"System.ApplicationException`""
-        $result.Envelopes() | Should -Not -AnyElementMatch "`"type`":`"SIGABRT`""
-        $result.Envelopes() | Should -HaveCount 1
+        $result.Events() | Should -AnyElementMatch "`"type`":`"System.ApplicationException`""
+        $result.Events() | Should -Not -AnyElementMatch "`"type`":`"SIGABRT`""
+        $result.Events() | Should -HaveCount 1
     }
 
     It 'Java crash (<configuration>)' {
@@ -140,9 +176,9 @@ Describe 'MAUI app (<tfm>, <configuration>)' -ForEach @(
 
         Dump-ServerErrors -Result $result
         $result.HasErrors() | Should -BeFalse
-        $result.Envelopes() | Should -AnyElementMatch "`"type`":`"RuntimeException`""
-        $result.Envelopes() | Should -Not -AnyElementMatch "`"type`":`"System.\w+Exception`""
-        $result.Envelopes() | Should -HaveCount 1
+        $result.Events() | Should -AnyElementMatch "`"type`":`"RuntimeException`""
+        $result.Events() | Should -Not -AnyElementMatch "`"type`":`"System.\w+Exception`""
+        $result.Events() | Should -HaveCount 1
     }
 
     It 'Native crash (<configuration>)' {
@@ -154,9 +190,9 @@ Describe 'MAUI app (<tfm>, <configuration>)' -ForEach @(
 
         Dump-ServerErrors -Result $result
         $result.HasErrors() | Should -BeFalse
-        $result.Envelopes() | Should -AnyElementMatch "`"type`":`"SIG[A-Z]+`"" # SIGILL (x86_64), SIGTRAP (arm64-v8a)
-        $result.Envelopes() | Should -Not -AnyElementMatch "`"type`":`"System.\w+Exception`""
-        $result.Envelopes() | Should -HaveCount 1
+        $result.Events() | Should -AnyElementMatch "`"type`":`"SIGSEGV`""
+        $result.Events() | Should -Not -AnyElementMatch "`"type`":`"System.\w+Exception`""
+        $result.Events() | Should -HaveCount 1
     }
 
     It 'Null reference exception (<configuration>)' {
@@ -168,14 +204,9 @@ Describe 'MAUI app (<tfm>, <configuration>)' -ForEach @(
 
         Dump-ServerErrors -Result $result
         $result.HasErrors() | Should -BeFalse
-        $result.Envelopes() | Should -AnyElementMatch "`"type`":`"System.NullReferenceException`""
-        # TODO: fix redundant SIGSEGV in Release (#3954)
-        if ($configuration -eq "Release") {
-            { $result.Envelopes() | Should -Not -AnyElementMatch "`"type`":`"SIGSEGV`"" } | Should -Throw
-        } else {
-            $result.Envelopes() | Should -Not -AnyElementMatch "`"type`":`"SIGSEGV`""
-            $result.Envelopes() | Should -HaveCount 1
-        }
+        $result.Events() | Should -AnyElementMatch "`"type`":`"System.NullReferenceException`""
+        $result.Events() | Should -Not -AnyElementMatch "`"type`":`"SIGSEGV`""
+        $result.Events() | Should -HaveCount 1
     }
 
     It 'Delivers battery breadcrumbs in main thread (<configuration>)' {
@@ -186,8 +217,8 @@ Describe 'MAUI app (<tfm>, <configuration>)' -ForEach @(
 
         Dump-ServerErrors -Result $result
         $result.HasErrors() | Should -BeFalse
-        $result.Envelopes() | Should -AnyElementMatch "`"type`":`"system`",`"thread_id`":`"1`",`"category`":`"device.event`",`"action`":`"BATTERY_CHANGED`""
-        $result.Envelopes() | Should -HaveCount 1
+        $result.Events() | Should -AnyElementMatch "`"type`":`"system`",`"thread_id`":`"1`",`"category`":`"device.event`",`"action`":`"BATTERY_CHANGED`""
+        $result.Events() | Should -HaveCount 1
     }
 
     It 'Delivers network breadcrumbs in main thread (<configuration>)' {
@@ -198,7 +229,7 @@ Describe 'MAUI app (<tfm>, <configuration>)' -ForEach @(
 
         Dump-ServerErrors -Result $result
         $result.HasErrors() | Should -BeFalse
-        $result.Envelopes() | Should -AnyElementMatch "`"type`":`"system`",`"thread_id`":`"1`",`"category`":`"network.event`",`"action`":`"NETWORK_CAPABILITIES_CHANGED`""
-        $result.Envelopes() | Should -HaveCount 1
+        $result.Events() | Should -AnyElementMatch "`"type`":`"system`",`"thread_id`":`"1`",`"category`":`"network.event`",`"action`":`"NETWORK_CAPABILITIES_CHANGED`""
+        $result.Events() | Should -HaveCount 1
     }
 }

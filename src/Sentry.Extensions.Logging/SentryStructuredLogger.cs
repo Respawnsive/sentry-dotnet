@@ -7,18 +7,14 @@ namespace Sentry.Extensions.Logging;
 internal sealed class SentryStructuredLogger : ILogger
 {
     private readonly string? _categoryName;
-    private readonly SentryLoggingOptions _options;
     private readonly IHub _hub;
     private readonly ISystemClock _clock;
-    private readonly SdkVersion _sdk;
 
-    internal SentryStructuredLogger(string categoryName, SentryLoggingOptions options, IHub hub, ISystemClock clock, SdkVersion sdk)
+    internal SentryStructuredLogger(string categoryName, IHub hub, ISystemClock clock)
     {
         _categoryName = categoryName;
-        _options = options;
         _clock = clock;
         _hub = hub;
-        _sdk = sdk;
     }
 
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull
@@ -29,19 +25,19 @@ internal sealed class SentryStructuredLogger : ILogger
     public bool IsEnabled(LogLevel logLevel)
     {
         return _hub.IsEnabled
-            && _options.EnableLogs
-            && logLevel != LogLevel.None;
+            && logLevel != LogLevel.None
+            && _hub.GetSentryOptions() is not SentryHostOptions { LogsEnabled: false };
     }
 
     public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
     {
-        if (!IsEnabled(logLevel))
+        if (!IsEnabled(logLevel) || _hub.GetSentryOptions() is not { } options)
         {
             return;
         }
 
         var timestamp = _clock.GetUtcNow();
-        SentryLog.GetTraceIdAndSpanId(_hub, out var traceId, out var spanId);
+        _hub.GetTraceIdAndSpanId(out var traceId, out var spanId);
 
         var level = logLevel.ToSentryLogLevel();
         Debug.Assert(level != default);
@@ -53,7 +49,7 @@ internal sealed class SentryStructuredLogger : ILogger
         }
         catch (FormatException e)
         {
-            _options.DiagnosticLogger?.LogError(e, "Template string does not match the provided argument. The Log will be dropped.");
+            options.DiagnosticLogger?.LogError(e, "Template string does not match the provided argument. The Log will be dropped.");
             return;
         }
 
@@ -87,20 +83,21 @@ internal sealed class SentryStructuredLogger : ILogger
             SpanId = spanId,
         };
 
-        log.SetDefaultAttributes(_options, _sdk);
+        var scope = _hub.GetScope();
+        log.SetDefaultAttributes(options, scope);
         log.SetOrigin("auto.log.extensions_logging");
 
         if (_categoryName is not null)
         {
-            log.SetAttribute("category.name", _categoryName);
+            log.Attributes.SetAttribute("category.name", _categoryName);
         }
         if (eventId.Name is not null || eventId.Id != 0)
         {
-            log.SetAttribute("event.id", eventId.Id);
+            log.Attributes.SetAttribute("event.id", eventId.Id);
         }
         if (eventId.Name is not null)
         {
-            log.SetAttribute("event.name", eventId.Name);
+            log.Attributes.SetAttribute("event.name", eventId.Name);
         }
 
         _hub.Logger.CaptureLog(log);

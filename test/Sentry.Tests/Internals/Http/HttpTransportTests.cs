@@ -202,8 +202,8 @@ public partial class HttpTransportTests
     public async Task SendEnvelopeAsync_ResponseNotOkWithStringMessage_LogsError()
     {
         // Arrange
-        const HttpStatusCode expectedCode = HttpStatusCode.RequestEntityTooLarge;
-        const string expectedMessage = "413 Request Entity Too Large";
+        const HttpStatusCode expectedCode = HttpStatusCode.InternalServerError;
+        const string expectedMessage = "500 Internal Server Error";
 
         var httpHandler = Substitute.For<MockableHttpMessageHandler>();
 
@@ -289,7 +289,7 @@ public partial class HttpTransportTests
         // Arrange
         using var httpHandler = new RecordingHttpMessageHandler(
             new FakeHttpMessageHandler(
-                () => SentryResponses.GetRateLimitResponse($"1234:event, 897:transaction, {metricNamespace}")
+                () => SentryResponses.GetRateLimitResponse($"1234:error, 897:transaction, {metricNamespace}")
             ));
 
         var httpTransport = new HttpTransport(
@@ -369,7 +369,7 @@ public partial class HttpTransportTests
         // Arrange
         using var httpHandler = new RecordingHttpMessageHandler(
             new FakeHttpMessageHandler(
-                () => SentryResponses.GetRateLimitResponse("1234:event, 897:transaction")
+                () => SentryResponses.GetRateLimitResponse("1234:error, 897:transaction")
             ));
 
         var options = new SentryOptions
@@ -483,9 +483,9 @@ public partial class HttpTransportTests
             {DiscardReason.EventProcessor.WithCategory(DataCategory.Error), 2},
             {DiscardReason.QueueOverflow.WithCategory(DataCategory.Security), 3},
 
-            // We also expect two new items recorded, due to the forced network failure.
-            {DiscardReason.NetworkError.WithCategory(DataCategory.Error), 1},  // from the event
-            {DiscardReason.NetworkError.WithCategory(DataCategory.Default), 1} // from the client report
+            // We also expect two new items recorded, due to the forced HTTP failure.
+            {DiscardReason.SendError.WithCategory(DataCategory.Error), 1},  // from the event
+            {DiscardReason.SendError.WithCategory(DataCategory.Internal), 1} // from the client report
         });
     }
 
@@ -551,8 +551,8 @@ public partial class HttpTransportTests
 
         using var envelope = Envelope.FromEvent(
             new SentryEvent(),
-            logger,
-            new[] { attachment });
+            new[] { attachment },
+            logger: logger);
 
         // Act
         await httpTransport.SendEnvelopeAsync(envelope);
@@ -603,7 +603,6 @@ public partial class HttpTransportTests
 
         using var envelope = Envelope.FromEvent(
             new SentryEvent(),
-            null,
             new[] { attachmentNormal, attachmentTooBig });
 
         // Act
@@ -622,6 +621,157 @@ public partial class HttpTransportTests
     }
 
     [Fact]
+    public async Task SendEnvelopeAsync_HeapDumpAttachmentTooLarge_FileIsDeleted()
+    {
+        // Arrange
+        using var httpHandler = new RecordingHttpMessageHandler(
+            new FakeHttpMessageHandler());
+
+        var tempFilePath = Path.GetTempFileName();
+        File.WriteAllBytes(tempFilePath, new byte[] { 1, 2, 3, 4, 5 });
+
+        var httpTransport = new HttpTransport(
+            new SentryOptions
+            {
+                Dsn = ValidDsn,
+                MaxAttachmentSize = 1,
+                Debug = true
+            },
+            new HttpClient(httpHandler));
+
+        var heapDumpAttachment = new SentryAttachment(
+            AttachmentType.HeapDump,
+            new FileAttachmentContent(tempFilePath, readFileAsynchronously: true, deleteOnClose: true),
+            Path.GetFileName(tempFilePath),
+            null);
+
+        using var envelope = Envelope.FromEvent(
+            new SentryEvent(),
+            [heapDumpAttachment]);
+
+        try
+        {
+            // Act
+            await httpTransport.SendEnvelopeAsync(envelope);
+
+            // The oversized item is dropped before sending, so it never reaches the processed
+            // envelope. The original envelope still owns it, so the file survives until that
+            // envelope is disposed - which is what BackgroundWorker does after each send.
+            File.Exists(tempFilePath).Should().BeTrue();
+
+            envelope.Dispose();
+
+            // Assert
+            File.Exists(tempFilePath).Should().BeFalse();
+        }
+        finally
+        {
+            if (File.Exists(tempFilePath))
+            {
+                File.Delete(tempFilePath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SendEnvelopeAsync_HeapDumpAttachmentSentSuccessfully_FileIsDeleted()
+    {
+        // Arrange
+        using var httpHandler = new RecordingHttpMessageHandler(
+            new FakeHttpMessageHandler());
+
+        var tempFilePath = Path.GetTempFileName();
+        File.WriteAllBytes(tempFilePath, new byte[] { 1, 2, 3, 4, 5 });
+
+        var httpTransport = new HttpTransport(
+            new SentryOptions
+            {
+                Dsn = ValidDsn,
+                // Large enough that this attachment is NOT dropped for being too big
+                MaxAttachmentSize = 1_000_000,
+                Debug = true
+            },
+            new HttpClient(httpHandler));
+
+        var heapDumpAttachment = new SentryAttachment(
+            AttachmentType.HeapDump,
+            new FileAttachmentContent(tempFilePath, readFileAsynchronously: true, deleteOnClose: true),
+            Path.GetFileName(tempFilePath),
+            null);
+
+        using var envelope = Envelope.FromEvent(
+            new SentryEvent(),
+            [heapDumpAttachment]);
+
+        try
+        {
+            // Act
+            await httpTransport.SendEnvelopeAsync(envelope);
+
+            // The transport doesn't own the envelope items, so the file outlives the send.
+            File.Exists(tempFilePath).Should().BeTrue();
+
+            envelope.Dispose();
+
+            // Assert
+            // The file is streamed as part of the successful send, and is deleted once the
+            // stream backing the envelope item is closed - which happens when the owning
+            // envelope is disposed, as BackgroundWorker does after each send.
+            File.Exists(tempFilePath).Should().BeFalse();
+        }
+        finally
+        {
+            if (File.Exists(tempFilePath))
+            {
+                File.Delete(tempFilePath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SendEnvelopeAsync_NonHeapDumpAttachment_FileIsNotDeleted()
+    {
+        // Arrange
+        using var httpHandler = new RecordingHttpMessageHandler(
+            new FakeHttpMessageHandler());
+
+        var tempFilePath = Path.GetTempFileName();
+        File.WriteAllBytes(tempFilePath, new byte[] { 1, 2, 3, 4, 5 });
+
+        var httpTransport = new HttpTransport(
+            new SentryOptions
+            {
+                Dsn = ValidDsn,
+                MaxAttachmentSize = 1_000_000,
+                Debug = true
+            },
+            new HttpClient(httpHandler));
+
+        var normalAttachment = new SentryAttachment(
+            AttachmentType.Default,
+            new FileAttachmentContent(tempFilePath),
+            Path.GetFileName(tempFilePath),
+            null);
+
+        using var envelope = Envelope.FromEvent(
+            new SentryEvent(),
+            [normalAttachment]);
+
+        try
+        {
+            // Act
+            await httpTransport.SendEnvelopeAsync(envelope);
+
+            // Assert
+            File.Exists(tempFilePath).Should().BeTrue();
+        }
+        finally
+        {
+            File.Delete(tempFilePath);
+        }
+    }
+
+    [Fact]
     public async Task SendEnvelopeAsync_ItemRateLimit_PromotesNextSessionWithSameId()
     {
         // Arrange
@@ -630,12 +780,15 @@ public partial class HttpTransportTests
                 () => SentryResponses.GetRateLimitResponse("1:session")
             ));
 
+        var clock = new MockClock(DateTimeOffset.UtcNow);
         var httpTransport = new HttpTransport(
             new SentryOptions
             {
                 Dsn = ValidDsn
             },
-            new HttpClient(httpHandler));
+            new HttpClient(httpHandler),
+            backpressureMonitor: null,
+            clock: clock);
 
         var session = new SentrySession("foo", "bar", "baz");
 
@@ -643,18 +796,14 @@ public partial class HttpTransportTests
         await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent()));
 
         // Send session update with init=true
-        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent(), null, null, session.CreateUpdate(true, DateTimeOffset.Now)));
+        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent(), null, session.CreateUpdate(true, DateTimeOffset.Now)));
 
-        // Pretend the rate limit has already passed
-        foreach (var (category, _) in httpTransport.CategoryLimitResets)
-        {
-            httpTransport.CategoryLimitResets[category] = DateTimeOffset.Now - TimeSpan.FromDays(1);
-        }
+        clock.SetUtcNow(clock.GetUtcNow() + TimeSpan.FromDays(1));
 
         // Act
 
         // Send another update with init=false (should get promoted)
-        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent(), null, null, session.CreateUpdate(false, DateTimeOffset.Now)));
+        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent(), null, session.CreateUpdate(false, DateTimeOffset.Now)));
 
         var lastRequest = httpHandler.GetRequests().Last();
         var actualEnvelopeSerialized = await lastRequest.Content!.ReadAsStringAsync();
@@ -672,12 +821,15 @@ public partial class HttpTransportTests
                 () => SentryResponses.GetRateLimitResponse("1:session")
             ));
 
+        var clock = new MockClock(DateTimeOffset.UtcNow);
         var httpTransport = new HttpTransport(
             new SentryOptions
             {
                 Dsn = ValidDsn
             },
-            new HttpClient(httpHandler));
+            new HttpClient(httpHandler),
+            backpressureMonitor: null,
+            clock: clock);
 
         var session = new SentrySession("foo", "bar", "baz");
 
@@ -685,19 +837,15 @@ public partial class HttpTransportTests
         await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent()));
 
         // Send session update with init=true
-        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent(), null, null, session.CreateUpdate(true, DateTimeOffset.Now)));
+        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent(), null, session.CreateUpdate(true, DateTimeOffset.Now)));
 
-        // Pretend the rate limit has already passed
-        foreach (var (category, _) in httpTransport.CategoryLimitResets)
-        {
-            httpTransport.CategoryLimitResets[category] = DateTimeOffset.Now - TimeSpan.FromDays(1);
-        }
+        clock.SetUtcNow(clock.GetUtcNow() + TimeSpan.FromDays(1));
 
         // Act
 
         // Send an update for different session with init=false (should NOT get promoted)
         var nextSession = new SentrySession("foo2", "bar2", "baz2");
-        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent(), null, null, nextSession.CreateUpdate(false, DateTimeOffset.Now)));
+        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent(), null, nextSession.CreateUpdate(false, DateTimeOffset.Now)));
 
         var lastRequest = httpHandler.GetRequests().Last();
         var actualEnvelopeSerialized = await lastRequest.Content!.ReadAsStringAsync();
@@ -831,7 +979,7 @@ public partial class HttpTransportTests
 
         var httpTransport = Substitute.For<HttpTransportBase>(options, null, null);
         var transactionCategory = new RateLimitCategory(EnvelopeItem.TypeValueTransaction);
-        httpTransport.CategoryLimitResets[transactionCategory] = DateTimeOffset.UtcNow.AddMonths(1);
+        httpTransport.CategoryLimitResets.Extend(transactionCategory, DateTimeOffset.UtcNow.AddMonths(1));
 
         var hub = Substitute.For<IHub>();
         var tracer = new TransactionTracer(hub, "name", "op");
@@ -852,13 +1000,51 @@ public partial class HttpTransportTests
         options.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.RateLimitBackoff, DataCategory.Span, expectedDiscardedSpanCount);
     }
 
+    [Theory]
+    [InlineData("60:error", "10:error")]
+    [InlineData("10:error", "60:error")]
+    public async Task SendEnvelopeAsync_RateLimitsInSuccessiveResponses_KeepsLongerRateLimit(string firstRateLimit, string secondRateLimit)
+    {
+        // Arrange
+        var clock = new MockClock(DateTimeOffset.UtcNow);
+        var requestCount = 0;
+        using var httpHandler = new FakeHttpMessageHandler(() =>
+        {
+            requestCount++;
+            return SentryResponses.GetRateLimitResponse(requestCount == 1 ? firstRateLimit : secondRateLimit);
+        });
+
+        var httpTransport = new HttpTransport(
+            new SentryOptions
+            {
+                Dsn = ValidDsn,
+                DiagnosticLogger = _testOutputLogger,
+                SendClientReports = false,
+                Debug = true
+            },
+            new HttpClient(httpHandler),
+            null,
+            clock: clock);
+
+        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent()));
+        var transaction = new SentryTransaction("test", "test.op") { IsSampled = true };
+        await httpTransport.SendEnvelopeAsync(Envelope.FromTransaction(transaction));
+        clock.SetUtcNow(clock.GetUtcNow().AddSeconds(30));
+
+        // Act
+        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent()));
+
+        // Assert
+        requestCount.Should().Be(2);
+    }
+
     [Fact]
     public async Task SendEnvelopeAsync_RateLimited_CallsBackpressureMonitor()
     {
         // Arrange
         using var httpHandler = new RecordingHttpMessageHandler(
             new FakeHttpMessageHandler(
-                () => SentryResponses.GetRateLimitResponse("1234:event, 897:transaction")
+                () => SentryResponses.GetRateLimitResponse("1234:error, 897:transaction")
             ));
 
         using var backpressureMonitor = new BackpressureMonitor(null, _fakeClock, false);
@@ -884,5 +1070,235 @@ public partial class HttpTransportTests
         // Assert
         backpressureMonitor.LastRateLimitEventTicks.Should().Be(_fakeClock.GetUtcNow().Ticks);
         backpressureMonitor.IsHealthy.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task SendEnvelopeAsync_Response413WithJsonMessage_LogsSizeLimitError()
+    {
+        // Arrange
+        const string expectedDetail = "Envelope too large";
+        var expectedCauses = new[] { "max size exceeded" };
+
+        var httpHandler = Substitute.For<MockableHttpMessageHandler>();
+
+        httpHandler.VerifiableSendAsync(Arg.Any<HttpRequestMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ => SentryResponses.GetJsonErrorResponse(HttpStatusCode.RequestEntityTooLarge, expectedDetail, expectedCauses));
+
+        var logger = new InMemoryDiagnosticLogger();
+
+        var httpTransport = new HttpTransport(
+            new SentryOptions
+            {
+                Dsn = ValidDsn,
+                Debug = true,
+                DiagnosticLogger = logger
+            },
+            new HttpClient(httpHandler));
+
+        var envelope = Envelope.FromEvent(new SentryEvent());
+
+        // Act
+        await httpTransport.SendEnvelopeAsync(envelope);
+
+        // Assert
+        var errorEntry = logger.Entries.FirstOrDefault(e =>
+            e.Level == SentryLevel.Error &&
+            e.Message.Contains("exceeded the maximum allowed size"));
+
+        errorEntry.Should().NotBeNull();
+        errorEntry!.Message.Should().Contain("Consider reducing attachment sizes");
+        errorEntry.Args[2].ToString().Should().Contain(expectedDetail);
+        errorEntry.Args[2].ToString().Should().Contain(expectedCauses[0]);
+    }
+
+    [Fact]
+    public async Task SendEnvelopeAsync_Response413WithTextMessage_LogsSizeLimitError()
+    {
+        // Arrange
+        const string expectedMessage = "413 Request Entity Too Large";
+
+        var httpHandler = Substitute.For<MockableHttpMessageHandler>();
+
+        httpHandler.VerifiableSendAsync(Arg.Any<HttpRequestMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ => SentryResponses.GetTextErrorResponse(HttpStatusCode.RequestEntityTooLarge, expectedMessage));
+
+        var logger = new InMemoryDiagnosticLogger();
+
+        var httpTransport = new HttpTransport(
+            new SentryOptions
+            {
+                Dsn = ValidDsn,
+                Debug = true,
+                DiagnosticLogger = logger
+            },
+            new HttpClient(httpHandler));
+
+        var envelope = Envelope.FromEvent(new SentryEvent());
+
+        // Act
+        await httpTransport.SendEnvelopeAsync(envelope);
+
+        // Assert
+        var errorEntry = logger.Entries.FirstOrDefault(e =>
+            e.Level == SentryLevel.Error &&
+            e.Message.Contains("exceeded the maximum allowed size"));
+
+        errorEntry.Should().NotBeNull();
+        errorEntry!.Message.Should().Contain("Consider reducing attachment sizes");
+        errorEntry.Args[2].ToString().Should().Contain(expectedMessage);
+    }
+
+    [Fact]
+    public async Task SendEnvelopeAsync_Response413_RecordsSendErrorDiscard()
+    {
+        // Arrange
+        using var httpHandler = new RecordingHttpMessageHandler(
+            new FakeHttpMessageHandler(
+                () => SentryResponses.GetJsonErrorResponse(HttpStatusCode.RequestEntityTooLarge, "Too large")));
+
+        var options = new SentryOptions
+        {
+            Dsn = ValidDsn,
+            DiagnosticLogger = _testOutputLogger,
+            SendClientReports = true,
+            Debug = true
+        };
+
+        var httpTransport = new HttpTransport(options, new HttpClient(httpHandler));
+
+        var recorder = (ClientReportRecorder)options.ClientReportRecorder;
+
+        // Act
+        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent()));
+
+        // Assert - should use SendError, not NetworkError
+        recorder.DiscardedEvents.Should().ContainKey(DiscardReason.SendError.WithCategory(DataCategory.Error));
+        recorder.DiscardedEvents.Should().NotContainKey(DiscardReason.NetworkError.WithCategory(DataCategory.Error));
+    }
+
+    [Fact]
+    public async Task SendEnvelopeAsync_Response429WithJsonMessage_LogsWarning()
+    {
+        // Arrange
+        const string expectedDetail = "Sentry dropped data due to a quota or internal rate limit being reached.";
+
+        var httpHandler = Substitute.For<MockableHttpMessageHandler>();
+
+        httpHandler.VerifiableSendAsync(Arg.Any<HttpRequestMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ => SentryResponses.GetJsonErrorResponse((HttpStatusCode)429, expectedDetail));
+
+        var logger = new InMemoryDiagnosticLogger();
+
+        var httpTransport = new HttpTransport(
+            new SentryOptions
+            {
+                Dsn = ValidDsn,
+                Debug = true,
+                DiagnosticLogger = logger
+            },
+            new HttpClient(httpHandler));
+
+        var envelope = Envelope.FromEvent(new SentryEvent());
+
+        // Act
+        await httpTransport.SendEnvelopeAsync(envelope);
+
+        // Assert
+        var warningEntry = logger.Entries.FirstOrDefault(e =>
+            e.Level == SentryLevel.Warning &&
+            e.Message.Contains("due to rate limiting"));
+
+        warningEntry.Should().NotBeNull();
+        warningEntry!.Message.Should().Contain("exceeded your quota");
+        warningEntry.Args[2].ToString().Should().Contain(expectedDetail);
+
+        // Should NOT have an error-level log for this
+        logger.Entries.Should().NotContain(e =>
+            e.Level == SentryLevel.Error &&
+            e.Message.Contains("Sentry rejected the envelope"));
+    }
+
+    [Fact]
+    public async Task SendEnvelopeAsync_Response429WithTextMessage_LogsWarning()
+    {
+        // Arrange
+        const string expectedMessage = "Rate limited";
+
+        var httpHandler = Substitute.For<MockableHttpMessageHandler>();
+
+        httpHandler.VerifiableSendAsync(Arg.Any<HttpRequestMessage>(), Arg.Any<CancellationToken>())
+            .Returns(_ => SentryResponses.GetTextErrorResponse((HttpStatusCode)429, expectedMessage));
+
+        var logger = new InMemoryDiagnosticLogger();
+
+        var httpTransport = new HttpTransport(
+            new SentryOptions
+            {
+                Dsn = ValidDsn,
+                Debug = true,
+                DiagnosticLogger = logger
+            },
+            new HttpClient(httpHandler));
+
+        var envelope = Envelope.FromEvent(new SentryEvent());
+
+        // Act
+        await httpTransport.SendEnvelopeAsync(envelope);
+
+        // Assert
+        var warningEntry = logger.Entries.FirstOrDefault(e =>
+            e.Level == SentryLevel.Warning &&
+            e.Message.Contains("due to rate limiting"));
+
+        warningEntry.Should().NotBeNull();
+        warningEntry!.Args[2].ToString().Should().Contain(expectedMessage);
+
+        // Should NOT have an error-level log for this
+        logger.Entries.Should().NotContain(e =>
+            e.Level == SentryLevel.Error &&
+            e.Message.Contains("Sentry rejected the envelope"));
+    }
+
+    [Fact]
+    public async Task SendEnvelopeAsync_TransactionRateLimited_ErrorEnvelopeStillSent()
+    {
+        // Arrange
+        // Note this goes through DefaultSentryHttpClientFactory, so that the RetryAfterHandler is part of the
+        // pipeline, as it is in production. See https://github.com/getsentry/sentry-dotnet/issues/3947
+        var requestCount = 0;
+        using var httpHandler = new FakeHttpMessageHandler(() =>
+        {
+            requestCount++;
+            return requestCount == 1
+                ? SentryResponses.GetRateLimitResponse(
+                    "60:transaction;profile;span:organization:transaction_usage_exceeded, " +
+                    "60:transaction:project:project_quota_transaction_usage_exceeded")
+                : SentryResponses.GetOkResponse();
+        });
+
+        var options = new SentryOptions
+        {
+            Dsn = ValidDsn,
+            DiagnosticLogger = _testOutputLogger,
+            Debug = true,
+            CreateHttpMessageHandler = () => httpHandler
+        };
+
+        var httpTransport = new HttpTransport(
+            options,
+            new DefaultSentryHttpClientFactory().Create(options),
+            null,
+            clock: _fakeClock);
+
+        // Act
+        // Transactions are over quota...
+        var transaction = new SentryTransaction("test", "test.op") { IsSampled = true };
+        await httpTransport.SendEnvelopeAsync(Envelope.FromTransaction(transaction));
+
+        // ...but errors are not, so this one should still go out
+        await httpTransport.SendEnvelopeAsync(Envelope.FromEvent(new SentryEvent()));
+
+        // Assert
+        requestCount.Should().Be(2);
     }
 }

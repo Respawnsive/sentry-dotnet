@@ -25,9 +25,7 @@ public static partial class SentrySdk
 
     private static void InitSentryAndroidSdk(SentryOptions options)
     {
-        // Set default release and distribution
-        options.Release ??= GetDefaultReleaseString();
-        options.Distribution ??= GetDefaultDistributionString();
+        var defaults = options.ScopeDefaults;
 
         // Make sure we capture managed exceptions from the Android environment
         AndroidEnvironment.UnhandledExceptionRaiser += AndroidEnvironment_UnhandledExceptionRaiser;
@@ -47,24 +45,47 @@ public static partial class SentrySdk
             o.AttachStacktrace = options.AttachStacktrace;
             o.Debug = options.Debug;
             o.DiagnosticLevel = options.DiagnosticLevel.ToJavaSentryLevel();
-            o.Dist = options.Distribution;
+            o.Dist = defaults.Distribution;
             o.Dsn = options.Dsn;
             // Hardcode to false because .NET SDK manages sessions itself
             o.EnableAutoSessionTracking = false;
-            o.Environment = options.Environment;
+            o.Environment = defaults.Environment;
             o.FlushTimeoutMillis = (long)options.InitCacheFlushTimeout.TotalMilliseconds;
             o.MaxAttachmentSize = options.MaxAttachmentSize;
             o.MaxBreadcrumbs = options.MaxBreadcrumbs;
             o.MaxCacheItems = options.MaxCacheItems;
             o.MaxQueueSize = options.MaxQueueItems;
-            o.Release = options.Release;
+            o.Release = defaults.Release;
             o.SampleRate = options.SampleRate.HasValue ? (JavaDouble)Convert.ToDouble(options.SampleRate.Value) : null;
             o.SendClientReports = options.SendClientReports;
-            o.SendDefaultPii = options.SendDefaultPii;
+            ApplyDataCollection(options, o);
             o.ServerName = options.ServerName;
             o.SessionTrackingIntervalMillis = (long)options.AutoSessionTrackingInterval.TotalMilliseconds;
             o.ShutdownTimeoutMillis = (long)options.ShutdownTimeout.TotalMilliseconds;
-            o.SetNativeHandlerStrategy(JavaSdk.Android.Core.NdkHandlerStrategy.SentryHandlerStrategyDefault);
+
+            var signalHandlerStrategy = options.Native.ExperimentalOptions.SignalHandlerStrategy;
+            if (signalHandlerStrategy == SignalHandlerStrategy.ChainAtStart
+                && Type.GetType("Mono.RuntimeStructs") == null)
+            {
+                options.LogInfo(
+                    "Using SignalHandlerStrategy.Default on .NET CoreCLR. " +
+                    "SignalHandlerStrategy.ChainAtStart is only required on the Mono runtime.");
+                signalHandlerStrategy = SignalHandlerStrategy.Default;
+            }
+            if (signalHandlerStrategy == SignalHandlerStrategy.ChainAtStart
+                && System.Environment.Version is { Major: 10, Minor: 0, Build: < 4 })
+            {
+                options.LogWarning(
+                    "SignalHandlerStrategy.ChainAtStart is not compatible with .NET runtime {0}. " +
+                    "Falling back to SignalHandlerStrategy.Default. Update to .NET runtime 10.0.4 or later.",
+                    System.Environment.Version);
+                signalHandlerStrategy = SignalHandlerStrategy.Default;
+            }
+            o.SetNativeHandlerStrategy(signalHandlerStrategy switch
+            {
+                SignalHandlerStrategy.ChainAtStart => NdkHandlerStrategy.SentryHandlerStrategyChainAtStart,
+                _ => NdkHandlerStrategy.SentryHandlerStrategyDefault
+            });
 
             if (options.CacheDirectoryPath is { } cacheDirectoryPath)
             {
@@ -72,8 +93,9 @@ public static partial class SentrySdk
                 o.CacheDirPath = Path.Combine(cacheDirectoryPath, "android");
             }
 
-            // NOTE: Tags in options.DefaultTags should not be passed down, because we already call SetTag on each
-            //       one when sending events, which is relayed through the scope observer.
+            // NOTE: options.DefaultTags are forwarded to the scope observer in SentrySdk.InitHub so the
+            //       Android SDK attaches them to native crashes. The Enricher continues to apply them to
+            //       managed events at send time.
 
             if (options.HttpProxy is System.Net.WebProxy proxy)
             {
@@ -89,7 +111,7 @@ public static partial class SentrySdk
 
             if (options.BeforeBreadcrumbInternal is { } beforeBreadcrumb)
             {
-                o.BeforeBreadcrumb = new BeforeBreadcrumbCallback(beforeBreadcrumb);
+                o.BeforeBreadcrumb = new BeforeBreadcrumbCallback(beforeBreadcrumb, options);
             }
 
             // These options we have behind feature flags
@@ -99,14 +121,11 @@ public static partial class SentrySdk
 
                 if (options.TracesSampler is { } tracesSampler)
                 {
-                    o.TracesSampler = new TracesSamplerCallback(tracesSampler);
+                    o.TracesSampler = new TracesSamplerCallback(tracesSampler, options);
                 }
             }
 
-            if (options.Android.SuppressSegfaults || (options.Native.EnableBeforeSend && options.BeforeSendInternal != null))
-            {
-                o.BeforeSend = new BeforeSendCallback(BeforeSendWrapper(options), options, o);
-            }
+            o.BeforeSend = CreateBeforeSendCallback(options, o);
 
             // These options are from SentryAndroidOptions
             o.AttachScreenshot = options.Native.AttachScreenshot;
@@ -123,6 +142,8 @@ public static partial class SentrySdk
             o.EnableNetworkEventBreadcrumbs = options.Native.EnableNetworkEventBreadcrumbs;
             o.EnableUserInteractionBreadcrumbs = options.Native.EnableUserInteractionBreadcrumbs;
             o.EnableUserInteractionTracing = options.Native.EnableUserInteractionTracing;
+            o.TombstoneEnabled = options.Native.TombstoneEnabled;
+            o.ReportHistoricalTombstones = options.Native.ReportHistoricalTombstones;
 
             // These options are in Java.SentryOptions but not ours
             o.AttachThreads = options.Native.AttachThreads;
@@ -144,6 +165,10 @@ public static partial class SentrySdk
                 (JavaDouble?)options.Native.ExperimentalOptions.SessionReplay.SessionSampleRate;
             o.SessionReplay.SetMaskAllImages(options.Native.ExperimentalOptions.SessionReplay.MaskAllImages);
             o.SessionReplay.SetMaskAllText(options.Native.ExperimentalOptions.SessionReplay.MaskAllText);
+            if (o.ReplayController is { } replayController)
+            {
+                replayController.BreadcrumbConverter = new DotnetReplayBreadcrumbConverter(o);
+            }
 
             // These options are intentionally set and not exposed for modification
             o.EnableExternalConfiguration = false;
@@ -156,16 +181,16 @@ public static partial class SentrySdk
             //o.MaxSpans             // See https://github.com/getsentry/sentry-dotnet/discussions/1698
 
             // Don't capture managed exceptions in the native SDK, since we already capture them in the managed SDK
-            o.AddIgnoredExceptionForType(JavaClass.ForName("android.runtime.JavaProxyThrowable"));
+            TryAddIgnoredExceptionForType(o, "android/runtime/JavaProxyThrowable");
+            TryAddIgnoredExceptionForType(o, "net/dot/jni/internal/JavaProxyThrowable");
 
             // Deliver network and system event breadcrumbs in the main thread
             // See https://github.com/getsentry/sentry-dotnet/issues/3828
             var networkLogger = new AndroidDiagnosticLogger(options.DiagnosticLogger);
             var buildInfoProvider = new BuildInfoProvider(networkLogger);
-            var timeProvider = AndroidCurrentDateProvider.Instance!;
             var mainHandler = new AndroidHandler(AndroidLooper.MainLooper!);
             o.ConnectionStatusProvider =
-                new AndroidConnectionStatusProvider(AppContext, o, buildInfoProvider, timeProvider, mainHandler).JavaCast<IConnectionStatusProvider>();
+                new AndroidConnectionStatusProvider(AppContext, o, buildInfoProvider, o.MonotonicTicker!, mainHandler).JavaCast<IConnectionStatusProvider>();
             o.AddIntegration(new SystemEventsBreadcrumbsIntegration(AppContext, mainHandler).JavaCast<JavaSdk.IIntegration>());
         });
 
@@ -195,23 +220,50 @@ public static partial class SentrySdk
         // TODO: Pause/Resume
     }
 
-    internal static Func<SentryEvent, SentryHint, SentryEvent?> BeforeSendWrapper(SentryOptions options)
+    internal static void ApplyDataCollection(SentryOptions options, JavaSdk.SentryOptions nativeOptions)
+    {
+#pragma warning disable CS0618
+        nativeOptions.SendDefaultPii = options.SendDefaultPii;
+#pragma warning restore CS0618
+        options.DataCollection?.ApplyTo(nativeOptions.DataCollection);
+    }
+
+    internal static void TryAddIgnoredExceptionForType(JavaSdk.SentryOptions nativeOptions, string jniClassName)
+    {
+        if (Java.Interop.JniEnvironment.Types.TryFindClass(jniClassName, out var classRef) &&
+            JavaObject.GetObject<JavaClass>(classRef.Handle, JniHandleOwnership.TransferLocalRef) is { } javaClass)
+        {
+            nativeOptions.AddIgnoredExceptionForType(javaClass);
+        }
+    }
+
+    internal static JavaSdk.SentryOptions.IBeforeSendCallback? CreateBeforeSendCallback(
+        SentryOptions options, JavaSdk.SentryOptions javaOptions)
+    {
+        JavaSdk.SentryOptions.IBeforeSendCallback? callback = null;
+        if (options.Native.EnableBeforeSend && options.BeforeSendInternal is { } beforeSend)
+        {
+            callback = new BeforeSendCallback(BeforeSendWrapper(options, beforeSend), options, javaOptions);
+        }
+
+        return options.Android.SuppressSegfaults ? new SegfaultSuppressionCallback(callback) : callback;
+    }
+
+    private static Func<SentryEvent, SentryHint, SentryEvent?> BeforeSendWrapper(
+        SentryOptions options, Func<SentryEvent, SentryHint, SentryEvent?> beforeSend)
     {
         return (evt, hint) =>
         {
-            // Suppress SIGSEGV errors.
-            // See: https://github.com/getsentry/sentry-dotnet/pull/3903
-            if (options.Android.SuppressSegfaults
-                && evt.SentryExceptions?.FirstOrDefault() is { Type: "SIGSEGV", Value: "Segfault" })
+            try
             {
-                options.LogDebug("Suppressing SIGSEGV (this will be thrown as a managed exception instead)");
+                return beforeSend(evt, hint);
+            }
+            catch (Exception e)
+            {
+                // Dropping the event is left to the Java SDK, which also records the client report for it.
+                options.LogError(e, "Android BeforeSend callback failed.");
                 return null;
             }
-
-            // Call the user defined BeforeSend callback, if it's defined - otherwise return the event as-is
-            return (options.Native.EnableBeforeSend && options.BeforeSendInternal is { } beforeSend)
-                ? beforeSend(evt, hint)
-                : evt;
         };
     }
 
@@ -233,7 +285,7 @@ public static partial class SentrySdk
         }
     }
 
-    private static string? GetDefaultReleaseString()
+    internal static string? GetDefaultReleaseString()
     {
         var packageName = AppContext.PackageName;
         if (packageName == null)
@@ -247,7 +299,7 @@ public static partial class SentrySdk
         return packageInfo == null ? null : $"{packageName}@{packageInfo.VersionName}+{packageInfo.GetVersionCode()}";
     }
 
-    private static string? GetDefaultDistributionString() => GetAndroidPackageVersionCode()?.ToString();
+    internal static string? GetDefaultDistributionString() => GetAndroidPackageVersionCode()?.ToString();
 
     private static long? GetAndroidPackageVersionCode()
     {

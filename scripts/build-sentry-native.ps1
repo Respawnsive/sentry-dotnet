@@ -6,9 +6,10 @@ Push-Location $PSScriptRoot/..
 try
 {
     $submodule = 'modules/sentry-native'
+    $sourceDir = 'src/Sentry/Platforms/Native'
     $outDir = 'src/Sentry/Platforms/Native/sentry-native'
     $buildDir = "$submodule/build"
-    $actualBuildDir = $buildDir
+    $actualBuildDir = "$buildDir/sentry-native"
 
     $additionalArgs = @()
     $libPrefix = 'lib'
@@ -21,11 +22,14 @@ try
     }
     elseif ($IsWindows)
     {
-        $additionalArgs += @('-C', 'src/Sentry/Platforms/Native/windows-config.cmake')
-        $actualBuildDir = "$buildDir/RelWithDebInfo"
+        $actualBuildDir += '/RelWithDebInfo'
         $libPrefix = ''
         $libExtension = '.lib'
 
+        # /Z7 embeds debug info in the static lib (see https://github.com/getsentry/sentry-native/issues/895).
+        # /guard:cf + /guard:ehcont add Control Flow Guard metadata so a Native AOT consumer
+        # (ControlFlowGuard=Guard) doesn't hit LNK4291. /guard:ehcont is x64-only.
+        $msvcFlags = '/Z7 /O2 /Ob1 /DNDEBUG /guard:cf'
         if ("Arm64".Equals([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()))
         {
             $outDir += '/win-arm64'
@@ -33,7 +37,14 @@ try
         else
         {
             $outDir += '/win-x64'
+            $msvcFlags += ' /guard:ehcont'
         }
+        $additionalArgs += @(
+            '-D', "CMAKE_C_FLAGS_RELWITHDEBINFO=$msvcFlags",
+            '-D', "CMAKE_CXX_FLAGS_RELWITHDEBINFO=$msvcFlags",
+            # VS 2022 toolset, so the shipped lib stays linkable by VS 2022. See https://github.com/getsentry/sentry-dotnet/pull/5566#issuecomment-5671353352
+            '-T', 'v143'
+        )
     }
     elseif ($IsLinux)
     {
@@ -69,7 +80,7 @@ try
     }
 
     cmake `
-        -S $submodule `
+        -S $sourceDir `
         -B $buildDir `
         -D CMAKE_BUILD_TYPE=RelWithDebInfo `
         -D SENTRY_SDK_NAME=sentry.native.dotnet `
@@ -80,21 +91,32 @@ try
 
     cmake `
         --build $buildDir `
-        --target sentry `
         --config RelWithDebInfo `
         --parallel
 
-    $srcFile = "$actualBuildDir/${libPrefix}sentry$libExtension"
-    $outFile = "$outDir/${libPrefix}sentry-native$libExtension"
+    cmake `
+        --install $buildDir `
+        --config RelWithDebInfo `
+        --component sentry-preload `
+        --prefix $outDir
 
-    # New-Item creates the directory if it doesn't exist.
-    New-Item -ItemType File -Path $outFile -Force | Out-Null
+    function Deploy-Library($srcFile, $outFile)
+    {
+        # New-Item creates the directory if it doesn't exist.
+        New-Item -ItemType File -Path $outFile -Force | Out-Null
 
-    Write-Host "Copying $srcFile to $outFile"
-    Copy-Item -Force -Path $srcFile -Destination $outFile
+        Write-Host "Copying $srcFile to $outFile"
+        Copy-Item -Force -Path $srcFile -Destination $outFile
 
-    # Touch the file to mark it as up-to-date for MSBuild
-    (Get-Item $outFile).LastWriteTime = Get-Date
+        # Touch the file to mark it as up-to-date for MSBuild
+        (Get-Item $outFile).LastWriteTime = Get-Date
+    }
+
+    Deploy-Library "$actualBuildDir/${libPrefix}sentry$libExtension" "$outDir/${libPrefix}sentry-native$libExtension"
+    if ($IsLinux)
+    {
+        Deploy-Library "$actualBuildDir/vendor/libunwind/${libPrefix}unwind$libExtension" "$outDir/${libPrefix}unwind$libExtension"
+    }
 }
 finally
 {

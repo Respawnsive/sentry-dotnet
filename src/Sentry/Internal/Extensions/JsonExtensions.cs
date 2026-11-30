@@ -145,6 +145,23 @@ internal static class JsonExtensions
         return result;
     }
 
+    public static ConcurrentDictionary<string, object?>? GetConcurrentDictionaryOrNull(this JsonElement json)
+    {
+        if (json.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var result = new ConcurrentDictionary<string, object?>();
+
+        foreach (var (name, value) in json.EnumerateObject())
+        {
+            result[name] = value.GetDynamicOrNull();
+        }
+
+        return result;
+    }
+
     public static Dictionary<string, string?>? GetStringDictionaryOrNull(this JsonElement json)
     {
         if (json.ValueKind != JsonValueKind.Object)
@@ -185,6 +202,14 @@ internal static class JsonExtensions
         return null;
     }
 
+    public static JsonElement? GetValuesArrayOrNull(this JsonElement json, string name)
+    {
+        var property = json.GetPropertyOrNull(name);
+        return property?.ValueKind == JsonValueKind.Object
+            ? property.Value.GetPropertyOrNull("values")
+            : property;
+    }
+
     public static object? GetDynamicOrNull(this JsonElement json) => json.ValueKind switch
     {
         JsonValueKind.True => true,
@@ -220,30 +245,11 @@ internal static class JsonExtensions
         return double.Parse(json.ToString()!, CultureInfo.InvariantCulture);
     }
 
-    /// <summary>
-    /// Safety value to deal with native serialization - allows datetimeoffset to come in as a long or string value
-    /// </summary>
-    /// <param name="json"></param>
-    /// <param name="propertyName"></param>
-    /// <returns></returns>
-    public static DateTimeOffset? GetSafeDateTimeOffset(this JsonElement json, string propertyName)
-    {
-        DateTimeOffset? result = null;
-        var dtRaw = json.GetPropertyOrNull(propertyName);
-        if (dtRaw != null)
-        {
-            if (dtRaw.Value.ValueKind == JsonValueKind.Number)
-            {
-                var epoch = Convert.ToInt64(dtRaw.Value.GetDouble());
-                result = DateTimeOffset.FromUnixTimeSeconds(epoch);
-            }
-            else
-            {
-                result = dtRaw.Value.GetDateTimeOffset();
-            }
-        }
-        return result;
-    }
+    // The protocol allows either an RFC 3339 string or (fractional) seconds since the Unix epoch
+    public static DateTimeOffset GetTimestamp(this JsonElement json) =>
+        json.ValueKind == JsonValueKind.Number
+            ? DateTimeOffset.FromUnixTimeSeconds(0).AddTicks((long)(json.GetDecimal() * TimeSpan.TicksPerSecond))
+            : json.GetDateTimeOffset();
 
     public static long? GetHexAsLong(this JsonElement json)
     {
@@ -496,6 +502,10 @@ internal static class JsonExtensions
         else if (value is string str)
         {
             writer.WriteStringValue(str);
+        }
+        else if (value is string[] strings)
+        {
+            writer.WriteArrayValue(strings, logger);
         }
         else if (value is bool b)
         {

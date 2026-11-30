@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging.Configuration;
 using Microsoft.Extensions.Options;
 using Sentry.Extensions.Logging;
+using Sentry.Internal;
 
 namespace Sentry.AspNetCore;
 
@@ -14,9 +14,8 @@ internal sealed class SentryAspNetCoreOptionsSetup : ConfigureFromConfigurationO
     /// <summary>
     /// Creates a new instance of <see cref="SentryAspNetCoreOptionsSetup"/>.
     /// </summary>
-    public SentryAspNetCoreOptionsSetup(
-        ILoggerProviderConfiguration<SentryAspNetCoreLoggerProvider> providerConfiguration)
-        : base(providerConfiguration.Configuration)
+    public SentryAspNetCoreOptionsSetup(IConfiguration config)
+        : base(config)
     {
     }
 
@@ -28,6 +27,7 @@ internal sealed class SentryAspNetCoreOptionsSetup : ConfigureFromConfigurationO
         base.Configure(options);
         options.AddDiagnosticSourceIntegration();
         options.DeduplicateUnhandledException();
+        options.AddTransactionProcessor(new TraceIgnoreStatusCodeTransactionProcessor(options));
     }
 }
 
@@ -39,15 +39,7 @@ internal sealed class SentryAspNetCoreOptionsSetup : IConfigureOptions<SentryAsp
     /// <summary>
     /// Creates a new instance of <see cref="SentryAspNetCoreOptionsSetup"/>.
     /// </summary>
-    public SentryAspNetCoreOptionsSetup(ILoggerProviderConfiguration<SentryAspNetCoreLoggerProvider> providerConfiguration)
-        : this(providerConfiguration.Configuration)
-    {
-    }
-
-    /// <summary>
-    /// Creates a new instance of <see cref="SentryAspNetCoreOptionsSetup"/>.
-    /// </summary>
-    internal SentryAspNetCoreOptionsSetup(IConfiguration config)
+    public SentryAspNetCoreOptionsSetup(IConfiguration config)
     {
         ArgumentNullException.ThrowIfNull(config);
         _config = config;
@@ -65,6 +57,7 @@ internal sealed class SentryAspNetCoreOptionsSetup : IConfigureOptions<SentryAsp
         bindable.ApplyTo(options);
 
         options.DeduplicateUnhandledException();
+        options.AddTransactionProcessor(new TraceIgnoreStatusCodeTransactionProcessor(options));
     }
 }
 #endif

@@ -15,8 +15,8 @@ public class SentryUnoEventProcessorTests
 
         var result = processor.Process(@event);
 
-        result.Sdk.Name.Should().Be(Constants.SdkName);
-        result.Sdk.Version.Should().Be(Constants.SdkVersion);
+        result.Sdk.Name.Should().Be(Sentry.Uno.Internal.Constants.SdkName);
+        result.Sdk.Version.Should().Be(Sentry.Uno.Internal.Constants.SdkVersion);
         result.Contexts.App.InForeground.Should().BeTrue();
     }
 }

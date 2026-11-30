@@ -14,7 +14,7 @@ internal class NativeScopeObserver : ScopeObserver
     {
         // see https://develop.sentry.dev/sdk/event-payloads/breadcrumbs/
         var crumb = C.sentry_value_new_breadcrumb(breadcrumb.Type, breadcrumb.Message);
-        C.sentry_value_set_by_key(crumb, "level", C.sentry_value_new_string(breadcrumb.Level.ToString().ToLower()));
+        C.sentry_value_set_by_key(crumb, "level", C.sentry_value_new_string(breadcrumb.Level.ToString().ToLowerInvariant()));
         C.sentry_value_set_by_key(crumb, "timestamp", C.sentry_value_new_string(GetTimestamp(breadcrumb.Timestamp)));
         C.SetValueIfNotNull(crumb, "category", breadcrumb.Category);
         C.sentry_add_breadcrumb(crumb);
@@ -42,6 +42,19 @@ internal class NativeScopeObserver : ScopeObserver
 
     public override void SetTraceImpl(SentryId traceId, SpanId parentSpanId) =>
         C.sentry_set_trace(traceId.ToString(), parentSpanId.ToString());
+
+    public override void SetEnvironmentImpl(string? environment) =>
+        C.sentry_set_environment(environment);
+
+    public override void AddAttachmentImpl(SentryAttachment attachment)
+    {
+        // TODO: Missing corresponding functionality on the Native SDK
+    }
+
+    public override void ClearAttachmentsImpl()
+    {
+        // TODO: Missing corresponding functionality on the Native SDK
+    }
 
     private static string GetTimestamp(DateTimeOffset timestamp) =>
         // "o": Using ISO 8601 to make sure the timestamp makes it to the bridge correctly.

@@ -1,5 +1,6 @@
 using Sentry.Extensibility;
 using Sentry.Internal;
+using Sentry.Internal.DataCollection;
 using Sentry.Internal.OpenTelemetry;
 
 namespace Sentry;
@@ -15,6 +16,9 @@ public class SentryHttpMessageHandler : SentryMessageHandler
     private readonly ISentryFailedRequestHandler? _failedRequestHandler;
 
     internal const string HttpClientOrigin = "auto.http.client";
+    internal const string HttpStartTimestampKey = "http.start_timestamp";
+    internal const string HttpEndTimestampKey = "http.end_timestamp";
+    internal const string RequestStartKey = "request_start";
 
     /// <summary>
     /// Constructs an instance of <see cref="SentryHttpMessageHandler"/>.
@@ -65,11 +69,17 @@ public class SentryHttpMessageHandler : SentryMessageHandler
     /// <inheritdoc />
     protected internal override ISpan? ProcessRequest(HttpRequestMessage request, string method, string url)
     {
+        if (_options?.DisableSentryTracing ?? false)
+        {
+            _options.LogDebug("Skipping span creation in SentryHttpMessageHandler because OpenTelemetry is enabled");
+            return null;
+        }
+
         // Start a span that tracks this request
         // (may be null if transaction is not set on the scope)
         var span = _hub.GetSpan()?.StartChild(
             "http.client",
-            $"{method} {url}" // e.g. "GET https://example.com"
+            $"{method} {QueryStringFilter.RemoveQueryAndFragment(url)}" // e.g. "GET https://example.com"
             );
         span?.SetOrigin(HttpClientOrigin);
         span?.SetExtra(OtelSemanticConventions.AttributeHttpRequestMethod, method);
@@ -85,10 +95,23 @@ public class SentryHttpMessageHandler : SentryMessageHandler
     {
         var breadcrumbData = new Dictionary<string, string>
         {
-            {"url", url},
+            {"url", QueryStringFilter.FilterUrl(url)},
             {"method", method},
             {"status_code", ((int) response.StatusCode).ToString()}
         };
+        if (span is not null)
+        {
+#if ANDROID
+            // Ensure the breadcrumb can be converted to RRWeb so that it shows up in the network tab in Session Replay.
+            // See https://github.com/getsentry/sentry-java/blob/94bff8dc0a952ad8c1b6815a9eda5005e41b92c7/sentry-android-replay/src/main/java/io/sentry/android/replay/DefaultReplayBreadcrumbConverter.kt#L195-L199
+            breadcrumbData[HttpStartTimestampKey] = span.StartTimestamp.ToUnixTimeMilliseconds().ToString("F0", CultureInfo.InvariantCulture);
+            breadcrumbData[HttpEndTimestampKey] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString("F0", CultureInfo.InvariantCulture);
+#elif IOS || MACCATALYST
+            // Ensure the breadcrumb can be converted to RRWeb so that it shows up in the network tab in Session Replay.
+            // See https://github.com/getsentry/sentry-cocoa/blob/2b4e787e55558e1475eda8f98b02c19a0d511741/Sources/Swift/Integrations/SessionReplay/SentrySRDefaultBreadcrumbConverter.swift#L70-L86
+            breadcrumbData[RequestStartKey] = span.StartTimestamp.ToUnixTimeMilliseconds().ToString("F0", CultureInfo.InvariantCulture);
+#endif
+        }
         _hub.AddBreadcrumb(string.Empty, "http", "http", breadcrumbData);
 
         // Create events for failed requests

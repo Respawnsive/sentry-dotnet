@@ -2,7 +2,9 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Maui.LifecycleEvents;
+using Sentry;
 using Sentry.Extensibility;
+using Sentry.Extensions.Logging;
 using Sentry.Extensions.Logging.Extensions.DependencyInjection;
 using Sentry.Maui;
 using Sentry.Maui.Internal;
@@ -44,14 +46,19 @@ public static class SentryMauiAppBuilderExtensions
     {
         var services = builder.Services;
 
+        services.AddSingleton<IConfigureOptions<SentryMauiOptions>, SentryMauiConfigurationOptionsSetup>();
         if (configureOptions != null)
         {
             services.Configure(configureOptions);
         }
 
         services.AddLogging();
-        services.AddSingleton<ILoggerProvider, SentryMauiLoggerProvider>();
-        services.AddSingleton<ILoggerProvider, SentryMauiStructuredLoggerProvider>();
+        HostLoggerProviders.Add(
+            services,
+            events: c => new SentryMauiLoggerProvider(
+                c.GetRequiredService<IOptions<SentryMauiOptions>>(), c.GetRequiredService<IHub>()),
+            structuredLogs: c => new SentryMauiStructuredLoggerProvider(c.GetRequiredService<IHub>()));
+        services.TryAddSingleton<HostIntegrationMarker>();
         services.AddSingleton<IMauiInitializeService, SentryMauiInitializer>();
         services.AddSingleton<IConfigureOptions<SentryMauiOptions>, SentryMauiOptionsSetup>();
         services.AddSingleton<Disposer>();
@@ -78,7 +85,7 @@ public static class SentryMauiAppBuilderExtensions
         // This is ultimately the class that enables all the MauiElementEventBinders above
         services.TryAddSingleton<IMauiEventsBinder, MauiEventsBinder>();
 
-        services.AddSentry<SentryMauiOptions>();
+        services.AddSentry<SentryMauiOptions>(initializeSdk: false);
 
         builder.RegisterMauiEventsBinder();
 
@@ -123,10 +130,18 @@ public static class SentryMauiAppBuilderExtensions
                     SentryMauiEventProcessor.InForeground = false;
                 });
 
+                // Apps using the UIScene lifecycle (required by Xcode 27) get the Scene* events instead
                 lifecycle.OnActivated(application => SentryMauiEventProcessor.InForeground = true);
+                lifecycle.SceneOnActivated(scene => SentryMauiEventProcessor.InForeground = true);
 
                 lifecycle.DidEnterBackground(application => SentryMauiEventProcessor.InForeground = false);
+                lifecycle.SceneDidEnterBackground(scene => SentryMauiEventProcessor.InForeground = AnyOtherSceneIsActive(scene));
                 lifecycle.OnResignActivation(application => SentryMauiEventProcessor.InForeground = false);
+                lifecycle.SceneOnResignActivation(scene => SentryMauiEventProcessor.InForeground = AnyOtherSceneIsActive(scene));
+
+                static bool AnyOtherSceneIsActive(UIKit.UIScene scene) =>
+                    UIKit.UIApplication.SharedApplication.ConnectedScenes.ToArray()
+                        .Any(s => s != scene && s.ActivationState == UIKit.UISceneActivationState.ForegroundActive);
             });
 #elif ANDROID
             events.AddAndroid(lifecycle =>

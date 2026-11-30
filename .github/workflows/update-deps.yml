@@ -4,8 +4,13 @@ on:
   # Run every day.
   schedule:
     - cron: "0 3 * * *"
-  # Allow a manual trigger to be able to run the update when there are new dependencies or after a PR merge to resolve CHANGELOG conflicts.
+  # Allow a manual trigger to be able to run the update when there are new dependencies.
   workflow_dispatch:
+
+permissions:
+  contents: write      # To modify files and create commits
+  pull-requests: write # To create and update pull requests
+  actions: write       # To cancel previous workflow runs
 
 jobs:
   deps:
@@ -16,7 +21,7 @@ jobs:
       matrix:
         include:
           - name: Cocoa SDK
-            path: modules/sentry-cocoa.properties
+            path: modules/sentry-cocoa
           - name: Java SDK
             path: scripts/update-java.ps1
           - name: Native SDK
@@ -24,8 +29,9 @@ jobs:
           - name: CLI
             path: scripts/update-cli.ps1
     steps:
-      - uses: getsentry/github-workflows/updater@13be9bec4ec5cd67061b747972b996e9c80f4f3b # v3.1.0
+      - uses: getsentry/github-workflows/updater@36529d71129a14967bea1fb81bcaf2a5943cf877 # 3.5.0
         with:
           name: ${{ matrix.name }}
           path: ${{ matrix.path }}
           ssh-key: ${{ secrets.CI_DEPLOY_KEY }}
+          changelog-entry: false

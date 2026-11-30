@@ -10,7 +10,7 @@ namespace Sentry;
 /// </summary>
 /// <seealso href="https://develop.sentry.dev/sdk/event-payloads/" />
 [DebuggerDisplay("{GetType().Name,nq}: {" + nameof(EventId) + ",nq}")]
-public sealed class SentryEvent : IEventLike, ISentryJsonSerializable
+public sealed partial class SentryEvent : IEventLike, ISentryJsonSerializable
 {
     private IDictionary<string, string>? _modules;
 
@@ -64,10 +64,14 @@ public sealed class SentryEvent : IEventLike, ISentryJsonSerializable
     /// </summary>
     public string? ServerName { get; set; }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// The release version of the application.
+    /// </summary>
     public string? Release { get; set; }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// The release distribution of the application.
+    /// </summary>
     public string? Distribution { get; set; }
 
     internal SentryValues<SentryException>? SentryExceptionValues { get; set; }
@@ -208,14 +212,39 @@ public sealed class SentryEvent : IEventLike, ISentryJsonSerializable
 
     private bool HasException() => Exception is not null || SentryExceptions?.Any() == true;
 
-    private bool HasUnhandledException()
+    internal bool HasUnhandledException()
     {
+        // Check if the original exception was marked as unhandled
         if (Exception?.Data[Mechanism.HandledKey] is false)
         {
             return true;
         }
 
+        // Check if any of the Sentry exceptions have an unhandled mechanism
         return SentryExceptions?.Any(e => e.Mechanism is { Handled: false }) ?? false;
+    }
+
+    internal bool HasUnhandledTerminalException()
+    {
+        // Check if the original exception was unhandled and not explicitly marked as non-terminal
+        if (Exception?.Data[Mechanism.HandledKey] is false)
+        {
+            // If it's unhandled but explicitly marked as non-terminal, return false
+            if (Exception.Data[Mechanism.TerminalKey] is false)
+            {
+                return false;
+            }
+
+            // Otherwise, unhandled exceptions are terminal by default
+            return true;
+        }
+
+        // Check if any Sentry exceptions are unhandled and terminal
+        // (handled: false and terminal: not explicitly false)
+        return SentryExceptions?.Any(e =>
+            e.Mechanism is { Handled: false } &&
+            e.Mechanism.Terminal != false
+        ) ?? false;
     }
 
     private bool HasUnhandledNonTerminalException()
@@ -351,7 +380,7 @@ public sealed class SentryEvent : IEventLike, ISentryJsonSerializable
     {
         var modules = json.GetPropertyOrNull("modules")?.GetStringDictionaryOrNull();
         var eventId = json.GetPropertyOrNull("event_id")?.Pipe(SentryId.FromJson) ?? SentryId.Empty;
-        var timestamp = json.GetSafeDateTimeOffset("timestamp"); // Native sentryevents are serialized to epoch timestamps
+        var timestamp = json.GetPropertyOrNull("timestamp")?.GetTimestamp();
         var message = json.GetPropertyOrNull("logentry")?.Pipe(SentryMessage.FromJson);
         var logger = json.GetPropertyOrNull("logger")?.GetString();
         var platform = json.GetPropertyOrNull("platform")?.GetString();
@@ -368,7 +397,7 @@ public sealed class SentryEvent : IEventLike, ISentryJsonSerializable
         var environment = json.GetPropertyOrNull("environment")?.GetString();
         var sdk = json.GetPropertyOrNull("sdk")?.Pipe(SdkVersion.FromJson) ?? new SdkVersion();
         var fingerprint = json.GetPropertyOrNull("fingerprint")?.EnumerateArray().Select(j => j.GetString()).ToArray();
-        var breadcrumbs = json.GetPropertyOrNull("breadcrumbs")?.EnumerateArray().Select(Breadcrumb.FromJson).ToList();
+        var breadcrumbs = json.GetValuesArrayOrNull("breadcrumbs")?.EnumerateArray().Select(Breadcrumb.FromJson).ToList();
         var extra = json.GetPropertyOrNull("extra")?.GetDictionaryOrNull();
         var tags = json.GetPropertyOrNull("tags")?.GetStringDictionaryOrNull();
         var level = SafeLevelFromJson(json);

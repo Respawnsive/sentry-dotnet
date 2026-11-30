@@ -1,16 +1,697 @@
 # Changelog
 
-## Unreleased
+## 7.1.0
+
+### Features ✨
+
+- feat: DataCollection now gates the user, client IP, headers, cookies, query string and request body that ASP.NET Core captures by @jamescrosswell and @claude in [#5980](https://github.com/getsentry/sentry-dotnet/pull/5980)
+- feat: DataCollection now sanitizes SQL statements on SqlClient, EF Core and EF6 spans and breadcrumbs by @jamescrosswell and @claude in [#5966](https://github.com/getsentry/sentry-dotnet/pull/5966)
+- feat: Sentry.AspNet now follows DataCollection for user info, cookies, headers, query strings and request bodies by @jamescrosswell and @claude in [#5983](https://github.com/getsentry/sentry-dotnet/pull/5983)
+- feat: DataCollection now gates GraphQL error events, with separate document and variables options by @jamescrosswell and @claude in [#5934](https://github.com/getsentry/sentry-dotnet/pull/5934)
+- feat: DataCollection now configures the native Android SDK, and UserInfo the native Cocoa SDK by @jamescrosswell and @claude in [#5960](https://github.com/getsentry/sentry-dotnet/pull/5960)
+- `Sentry.Extensions.AI` now honours `DataCollection.GenAI`: `GenAI.Inputs` controls whether prompts, tool definitions and tool call arguments are recorded on AI spans, and `GenAI.Outputs` controls responses, tool calls and tool results. Both default to `true`. `SentryAIOptions.Experimental.RecordInputs` and `RecordOutputs`, when set, override them for that chat client, and now cover tool content too. by @jamescrosswell and @claude in [#5931](https://github.com/getsentry/sentry-dotnet/pull/5931)
+- feat: DataCollection.UserInfo now gates the environment username and inferred IP address by @jamescrosswell and @claude in [#5932](https://github.com/getsentry/sentry-dotnet/pull/5932)
+
+### Fixes 🐛
+
+#### Android
+
+- fix(android): Native AOT apps no longer report each managed crash twice by @andrew-kulikov and @jamescrosswell in [#6015](https://github.com/getsentry/sentry-dotnet/pull/6015)
+- fix(android): SentrySdk.Init no longer crashes in apps that run R8 without trimming by @ric-oliv with @sentry-junior in [#6019](https://github.com/getsentry/sentry-dotnet/pull/6019)
+- fix(android): keep sending events from Android 7.1 and older to sentry.io once it uses Let's Encrypt certificates by @bitsandfoxes and @claude in [#5991](https://github.com/getsentry/sentry-dotnet/pull/5991)
+- fix(android): symbolicate managed exceptions from NativeAOT apps by @charlesroddie, @claude and @jamescrosswell in [#5916](https://github.com/getsentry/sentry-dotnet/pull/5916)
+
+#### Maui
+
+- fix(maui): capture the error replay for exceptions captured in C# by @bitsandfoxes, @claude and @jamescrosswell in [#6001](https://github.com/getsentry/sentry-dotnet/pull/6001)
+- fix(maui): capturing an event on Android no longer aborts the app when it also reads DeviceDisplay by @jamescrosswell and @claude in [#5981](https://github.com/getsentry/sentry-dotnet/pull/5981)
+
+#### Other
+
+- fix(aspnetcore): blocking-call detection no longer runs when CaptureBlockingCalls is false by @jamescrosswell and @claude in [#5970](https://github.com/getsentry/sentry-dotnet/pull/5970)
+- fix(cocoa): drop native events when managed processing fails by @osamashtayat and @codex in [#5943](https://github.com/getsentry/sentry-dotnet/pull/5943)
+- fix(native): implement HTTP client interface by @jpnurmi, @claude and @jamescrosswell in [#5987](https://github.com/getsentry/sentry-dotnet/pull/5987)
+- Native AOT apps on .NET 11 now include function and module names in stack traces. Frame names change on .NET 9 and 10 too: parameter lists are dropped, and async methods and lambdas show the method they belong to, so some existing issues from Native AOT apps may be grouped as new issues. by @andrew-kulikov in [#6014](https://github.com/getsentry/sentry-dotnet/pull/6014)
+- fix: prevent false native crash reports from handled exceptions in Native AOT apps on Linux and macOS by @jpnurmi and @claude in [#5989](https://github.com/getsentry/sentry-dotnet/pull/5989)
+- fix: Native AOT symbol upload and Android NDK preload without `-f`, and debug file upload for Android Native AOT builds by @ric-oliv, @claude and @jamescrosswell in [#6002](https://github.com/getsentry/sentry-dotnet/pull/6002)
+- fix: parse breadcrumb levels with the invariant culture by @menes97, @claude and @jamescrosswell in [#5977](https://github.com/getsentry/sentry-dotnet/pull/5977)
+- URL credentials (`user:pass@`) are no longer sent in outgoing HTTP spans, breadcrumbs or failed HTTP request events from `SentryHttpMessageHandler`, even with `SendDefaultPii = true`. Custom `SentryMessageHandler` subclasses now receive the URL with credentials replaced by `[Filtered]` in `ProcessRequest` and `HandleResponse`. by @jamescrosswell and @claude in [#5935](https://github.com/getsentry/sentry-dotnet/pull/5935)
+- With `ConfigureDataCollection`, failed HTTP request events follow its `HttpHeaders`, `Cookies` and `UrlQueryParams` settings, and `UrlQueryParams` applies to the URL fragment as well as the query. Without it, they still follow `SendDefaultPii`. by @jamescrosswell and @claude in [#5935](https://github.com/getsentry/sentry-dotnet/pull/5935)
+- Failed HTTP request events send the URL fragment in `request.fragment` instead of `request.url`, with sensitive values such as `#access_token=...` replaced by `[Filtered]`, and `request.url` has the same path format whatever `SendDefaultPii` is, with encoded reserved characters such as `%2F` and `%3F` kept encoded. by @jamescrosswell and @claude in [#5935](https://github.com/getsentry/sentry-dotnet/pull/5935)
+- With `SendDefaultPii = true`, failed HTTP request events now include the response's `Set-Cookie` cookies, filtered, in `contexts.response.cookies`. by @jamescrosswell and @claude in [#5935](https://github.com/getsentry/sentry-dotnet/pull/5935)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Native SDK to v0.17.7 by @github-actions in [#6009](https://github.com/getsentry/sentry-dotnet/pull/6009)
+- chore(deps): update Java SDK to v8.65.1 by @github-actions in [#5997](https://github.com/getsentry/sentry-dotnet/pull/5997)
+- chore(deps): update Java SDK to v8.65.0 by @jamescrosswell and @claude with @github-actions in [#5958](https://github.com/getsentry/sentry-dotnet/pull/5958)
+- chore(deps): update Cocoa SDK to v9.35.0 by @ric-oliv with @github-actions and @sentry-junior in [#5949](https://github.com/getsentry/sentry-dotnet/pull/5949)
+
+### Other
+
+- ref: remove the experimental DataCollectionOptions.DatabaseQueryData until .NET collects query data by @jamescrosswell and @claude in [#5933](https://github.com/getsentry/sentry-dotnet/pull/5933)
+
+## 7.0.1
+
+### Fixes 🐛
+
+- fix: keep the longer rate limit when a later response sends a shorter one by @ric-oliv with @sentry-junior in [#5946](https://github.com/getsentry/sentry-dotnet/pull/5946)
+- fix: Keep the transaction when `TransactionNameProvider` throws by @dingsdax with @sentry-junior in [#5941](https://github.com/getsentry/sentry-dotnet/pull/5941)
+- fix: SentryOptions subclasses can set ScopeObserver and EnableScopeSync again by @jamescrosswell and @claude in [#5930](https://github.com/getsentry/sentry-dotnet/pull/5930)
+- fix: Filter sensitive cookie values instead of sending raw cookies by @jamescrosswell and @claude in [#5894](https://github.com/getsentry/sentry-dotnet/pull/5894)
+- Values of sensitive URL query parameters, such as `token` or `session_id`, are now replaced with `[Filtered]` in events, spans and breadcrumbs, regardless of `SendDefaultPii`. Outbound HTTP and GraphQL span descriptions no longer include the query string or fragment. by @jamescrosswell and @claude in [#5891](https://github.com/getsentry/sentry-dotnet/pull/5891)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Cocoa SDK to v9.34.0 by @ric-oliv and @claude with @github-actions in [#5924](https://github.com/getsentry/sentry-dotnet/pull/5924)
+- chore(deps): update Java SDK to v8.64.0 by @ric-oliv and @claude with @github-actions in [#5923](https://github.com/getsentry/sentry-dotnet/pull/5923)
+
+## 7.0.0
+
+Version 7 of the Sentry SDK for .NET adds support for .NET 11 and gives Sentry a single place to be initialized. It contains breaking changes, so read the upgrade notes below before you upgrade.
+
+### Highlights
+
+- **.NET 11.** The SDK targets `net11.0` alongside .NET 8, 9 and 10, including Android, iOS and Mac Catalyst apps on .NET 11, with support for .NET 11's Android assembly stores and Zstandard-compressed assemblies.
+- **One place to initialize Sentry.** The `Microsoft.Extensions.Logging`, Serilog, NLog and log4net integrations now only capture logs, breadcrumbs and events; they no longer start the SDK. Initialize Sentry with `SentrySdk.Init` or `UseSentry`, and configure it from the `Sentry` section of `appsettings.json`.
+- **`UseSentry` for generic host apps.** The new `Sentry.Extensions.Hosting` package adds `UseSentry` to `Host.CreateApplicationBuilder` and `IHostBuilder`, for worker services, console apps, Azure Functions (isolated) and Windows services.
+- **Less noise in tracing.** Requests that end in 301, 305–399 or 401–404 are no longer traced by default.
+- **The right environment everywhere.** ASP.NET Core, generic host apps, Blazor WebAssembly and Google Cloud Functions take the Sentry environment from the host environment, and logs, metrics, sessions and check-ins use an environment set on the scope.
+
+### Upgrading from 6.x
+
+#### Target frameworks
+
+- MAUI and Mobile targets require .NET 10 or later: `net9.0-android`, `net9.0-ios`, `net9.0-maccatalyst` and `net9.0-windows` are no longer supported.
+- On .NET 11, the minimum Android API level is 24 (Android 7.0) and the minimum Mac Catalyst version is 17.0.
+- On .NET 11, the iOS and Mac Catalyst targets are `net11.0-ios27.2` and `net11.0-maccatalyst27.2`, which need Xcode 27.2 to build.
+- Other targets are unchanged: .NET 8 and later, .NET Standard 2.0 and 2.1, and .NET Framework 4.6.2.
+
+#### Initializing Sentry
+
+- Serilog's `WriteTo.Sentry(...)`, NLog's Sentry target, log4net's `SentryAppender` and `Logging.AddSentry(...)` no longer initialize the SDK. Initialize Sentry first with `SentrySdk.Init`, or `UseSentry` in ASP.NET Core, MAUI, Blazor WebAssembly and generic host apps, and move `Dsn`, `Release`, `Environment` and other SDK settings there. A DSN still set on one of these integrations fails with a message explaining what to change (to prevent SDK users being blind-sided by this change).
+- In ASP.NET Core and generic host apps, `UseSentry` starts Sentry when the host is built, so crashes before that aren't captured. Apps that relied on the Serilog sink, the NLog target or the log4net appender to capture startup crashes can also call `SentrySdk.Init` at the start of `Main`.
+- `Logging:Sentry` in `appsettings.json` now only sets log levels: `MinimumEventLevel`, `MinimumBreadcrumbLevel` and the `LogLevel` rules. Move any other key to the `Sentry` section; the app fails at startup until you do.
+- `SentryLoggingOptions`, `SentrySerilogOptions` and `SentryNLogOptions` no longer derive from `SentryOptions`. Serilog's `ApplySerilogScopeToEvents()` is renamed `UseSerilog()`.
+- NLog flushes Sentry using `SentryOptions.FlushTimeout`, which defaults to 2 seconds. The NLog target used to wait up to 15.
+- NLog sends entries at `Info` and above as logs. To send `Trace` and `Debug` entries as logs too, lower `MinimumLogLevel` on `SentryNLogOptions`, or `minimumLogLevel` on the target in XML config. `enableLogs="false"` still turns logs off, by setting `MinimumLogLevel` to `Off`.
+- `Logging.AddSentry()` no longer registers `IHub`, `ISentryClient` or `Func<IHub>` in the service collection; `UseSentry` does. An app that initializes Sentry with `SentrySdk.Init` and injects them now fails when they're resolved. Switch to `UseSentry`, or register `HubAdapter.Instance` for each type yourself.
+- In an app that calls both `UseSentry` and `Logging.AddSentry()`, the `Logging.AddSentry()` call now does nothing. Move its settings to the host's options, such as `SentryAspNetCoreOptions`, and remove the call. The exception is an app that calls `ClearProviders()` after `UseSentry`. Keep `Logging.AddSentry()` there, because it adds Sentry's logger providers back.
+- In MAUI, options set in the `UseSentry` callback now override `appsettings.json`, as they do in ASP.NET Core.
+
+#### Removed and changed APIs
+
+- `SentryOptions.EnableLogs` is removed. With `SentrySdk.Init` and the logging integrations, logs are always sent; drop them with `SetBeforeSendLog(_ => null)`. ASP.NET Core, MAUI and Blazor WebAssembly keep the opt-in: set `EnableLogs` on their options or in the `Sentry` section, as in 6.x.
+- `SentryOptions.EnableMetrics` is removed. Return `null` from `SetBeforeSendMetric` to drop metrics.
+- `Scope.Release`, `Scope.Distribution` and `SentryOptions.ApplyDefaultTags` are removed. Set `Release` and `Distribution` on `SentryOptions`. `DefaultTags` are still applied.
+- `SentryOptions.ScopeObserver`, `EnableScopeSync` and `CrashedLastRun` are now internal.
+- On iOS and Mac Catalyst, `SentryOptions.Native.EnableAppHangTrackingV2` is removed; use `EnableAppHangTracking`. `SentryOptions.Native.AddInAppExclude(string)`, which had no effect, is removed too.
+- `Envelope.FromEvent`, `Envelope.FromFeedback` and `Envelope.FromTransaction` take the `IDiagnosticLogger` as their last parameter.
+- The OTLP exporter no longer sets a global OpenTelemetry propagator, and its `defaultTextMapPropagator` parameter is removed. The propagator should be configured via the OpenTelemetry SDK instead.
+- `SentryClientExtensions.GetInternalSentryOptions` is removed. Integrations that need the SDK's diagnostic logger can call the new `GetDiagnosticLogger()` extension on `IHub`, in `Sentry.Extensibility`.
+- `ILoggerFactory.AddSentry()` is removed, and calls to it no longer compile. Use `ILoggingBuilder.AddSentry()` instead, for example `LoggerFactory.Create(builder => builder.AddSentry())`. Unlike the old method, it also sends `ILogger` entries as Sentry logs.
+
+#### Changes in behavior
+
+- Requests that end in 301, 305–399 or 401–404 are no longer traced. To trace them again, call `options.TraceIgnoreStatusCodes.Clear()`.
+- Apps that use the `ISentryBuilder` overloads of `UseSentry` (including gRPC apps), Blazor WebAssembly or Google Cloud Functions, and don't set an environment, now report the host environment, such as `development` or `staging`, instead of `production`. Update alerts and filters that rely on the old value.
+- Events, transactions, logs and metrics report the SDK name of the integration that initialized Sentry, such as `sentry.dotnet.aspnetcore`, rather than the logging integration that captured them.
+- On Android and iOS, `SENTRY_RELEASE` takes precedence over the release derived from the app package.
+- `SentryOptions.DecompressionMethods` now defaults to `GZip | Deflate`, leaving out Brotli. To accept Brotli responses again, set `options.DecompressionMethods |= DecompressionMethods.Brotli`.
+- The Serilog sink now adds the properties of the Serilog `LogContext` to events as tags, even when the app doesn't call `UseSerilog()`. In 6.x this only happened when the sink initialized the SDK or the app called `ApplySerilogScopeToEvents()`.
+
+### Breaking Changes 🛠
+
+- feat(mel)!: remove ILoggerFactory.AddSentry() in favour of ILoggingBuilder.AddSentry() by @jamescrosswell in [#5921](https://github.com/getsentry/sentry-dotnet/pull/5921)
+- Remove `GetInternalSentryOptions`, which was only meant for Sentry's own integrations. Integrations that need the SDK's diagnostic logger can call the new `GetDiagnosticLogger()` extension on `IHub`, in `Sentry.Extensibility`. by @jamescrosswell in [#5862](https://github.com/getsentry/sentry-dotnet/pull/5862)
+- Exclude Brotli from default SentryOptions.DecompressionMethods by @jamescrosswell and @claude in [#5816](https://github.com/getsentry/sentry-dotnet/pull/5816)
+- `builder.Logging.AddSentry()` no longer registers `IHub`, `ISentryClient` or `Func<IHub>` in the service collection. `UseSentry` registers them; apps that initialize Sentry with `SentrySdk.Init` and inject them now register them themselves by @jamescrosswell in [#5740](https://github.com/getsentry/sentry-dotnet/pull/5740)
+- fix(maui)!: options set in UseSentry now take precedence over appsettings.json by @jamescrosswell in [#5658](https://github.com/getsentry/sentry-dotnet/pull/5658)
+- The `Microsoft.Extensions.Logging` integration no longer initializes the SDK. Sentry must now be initialized separately from the logging integration (using `SentrySdk.Init` or `UseSentry`) by @jamescrosswell in [#5595](https://github.com/getsentry/sentry-dotnet/pull/5595)
+- Sentry's logging configuration section (`Logging:Sentry`) now only configures the logging integration. Core SDK settings there, such as `Dsn`, no longer have any effect and fail at startup with migration guidance: move them to the `Sentry` section, or pass them where Sentry is initialized by @jamescrosswell in [#5595](https://github.com/getsentry/sentry-dotnet/pull/5595)
+- feat(log4net)!: the Sentry appender no longer initializes the SDK by @jamescrosswell in [#5592](https://github.com/getsentry/sentry-dotnet/pull/5592)
+- feat(nlog)!: the Sentry target no longer initializes the SDK by @jamescrosswell in [#5585](https://github.com/getsentry/sentry-dotnet/pull/5585)
+- feat(serilog)!: the Sentry sink no longer initializes the SDK by @jamescrosswell in [#5573](https://github.com/getsentry/sentry-dotnet/pull/5573)
+- feat!: set the Sentry environment from the host environment in every ASP.NET Core UseSentry overload, Blazor WebAssembly and Google Cloud Functions by @jamescrosswell in [#5703](https://github.com/getsentry/sentry-dotnet/pull/5703)
+- fix!: apps that call both UseSentry and Logging.AddSentry() no longer capture each error, breadcrumb and log twice by @jamescrosswell in [#5694](https://github.com/getsentry/sentry-dotnet/pull/5694)
+- feat!: remove SentryOptions.EnableMetrics by @ric-oliv in [#5690](https://github.com/getsentry/sentry-dotnet/pull/5690)
+- feat!: EnableLogs moves from SentryOptions to ASP.NET Core, MAUI and Blazor, where logs are opt-in by @ric-oliv in [#5642](https://github.com/getsentry/sentry-dotnet/pull/5642)
+- `Scope.Release` and `Scope.Distribution` have been removed, and `Release` and `Distribution` have moved from `IEventLike` to `ITransactionData`. Set them on `SentryOptions` instead. by @jamescrosswell in [#5671](https://github.com/getsentry/sentry-dotnet/pull/5671)
+- `SentryOptions.ApplyDefaultTags` has been removed. Default tags set in `SentryOptions.DefaultTags` are still applied to events and transactions. by @jamescrosswell in [#5671](https://github.com/getsentry/sentry-dotnet/pull/5671)
+- Logs, metrics, sessions, check-ins and trace propagation now use an environment set on the scope, as events already did. Setting `Scope.Environment` to `null` clears the override. by @jamescrosswell in [#5671](https://github.com/getsentry/sentry-dotnet/pull/5671)
+- Events, transactions, logs and metrics all report the SDK name of the integration that initialized Sentry, such as `sentry.dotnet.aspnetcore`. Blazor WebAssembly now reports `sentry.dotnet.aspnetcore.blazor.webassembly`. by @jamescrosswell in [#5671](https://github.com/getsentry/sentry-dotnet/pull/5671)
+- On Android and iOS, `SENTRY_RELEASE` now takes precedence over the default release derived from the app package. by @jamescrosswell in [#5671](https://github.com/getsentry/sentry-dotnet/pull/5671)
+- `Envelope.FromEvent`, `Envelope.FromFeedback` and `Envelope.FromTransaction` now take the `IDiagnosticLogger` as their last parameter, after `attachments` (and `sessionUpdate`). This only affects code that creates envelopes directly and passes these arguments positionally; those calls no longer compile, so reorder the arguments or pass them by name. by @jamescrosswell in [#5669](https://github.com/getsentry/sentry-dotnet/pull/5669)
+  ```csharp
+  // Before
+  Envelope.FromEvent(@event, logger, attachments, sessionUpdate);
+  Envelope.FromTransaction(transaction, logger, attachments);
+  // After
+  Envelope.FromEvent(@event, attachments, sessionUpdate, logger);
+  Envelope.FromTransaction(transaction, attachments, logger);
+  ```
+- Removed `SentryOptions.Native.EnableAppHangTrackingV2` on iOS and Mac Catalyst (use `EnableAppHangTracking` instead) by @jamescrosswell in [#5654](https://github.com/getsentry/sentry-dotnet/pull/5654)
+- Removed `SentryOptions.Native.AddInAppExclude(string)` on iOS, which had no effect by @jamescrosswell in [#5654](https://github.com/getsentry/sentry-dotnet/pull/5654)
+- feat!: don't trace 301, 305-399 or 401-404 responses by default by @jamescrosswell in [#5632](https://github.com/getsentry/sentry-dotnet/pull/5632)
+- feat!: `SentryOptions.ScopeObserver`, `EnableScopeSync` and `CrashedLastRun` are now internal by @jamescrosswell in [#5631](https://github.com/getsentry/sentry-dotnet/pull/5631)
+- feat!: stop deserializing "critical" breadcrumb level by @jamescrosswell in [#5630](https://github.com/getsentry/sentry-dotnet/pull/5630)
+
+### Features ✨
+
+- feat(nlog): add MinimumLogLevel so Trace and Debug entries aren't sent as logs by default by @jamescrosswell and @claude in [#5913](https://github.com/getsentry/sentry-dotnet/pull/5913)
+- feat: add support for .NET 11 GA by @ric-oliv, @claude and @jamescrosswell in [#5902](https://github.com/getsentry/sentry-dotnet/pull/5902)
+- feat: add Sentry.Extensions.Hosting with UseSentry for generic host apps by @ric-oliv in [#5739](https://github.com/getsentry/sentry-dotnet/pull/5739)
+- feat: Support reading .NET 11 Android assembly stores by @jamescrosswell in [#5577](https://github.com/getsentry/sentry-dotnet/pull/5577)
+- feat: Support Zstandard-compressed assemblies on Android (.NET 11) by @jamescrosswell in [#5575](https://github.com/getsentry/sentry-dotnet/pull/5575)
+- Support for .NET 11 by @jamescrosswell in [#5529](https://github.com/getsentry/sentry-dotnet/pull/5529)
+- Mobile targets now require .NET 10 or later - `net9.0-android`, `net9.0-ios`, `net9.0-maccatalyst` and `net9.0-windows` have been dropped. by @jamescrosswell in [#5529](https://github.com/getsentry/sentry-dotnet/pull/5529)
+- On .NET 11 the minimum Android API level is now 24 (Android 7.0) and the minimum MacCatalyst version is 17.0. by @jamescrosswell in [#5529](https://github.com/getsentry/sentry-dotnet/pull/5529)
+- Non-mobile targets continue to support .NET 8 and later. by @jamescrosswell in [#5529](https://github.com/getsentry/sentry-dotnet/pull/5529)
+
+### Fixes 🐛
+
+- fix(otel): treat sentry-trace without a sampling flag as sampled in SentryPropagator by @jamescrosswell and @claude in [#5907](https://github.com/getsentry/sentry-dotnet/pull/5907)
+- fix(logging): warn when ClearProviders() removes the logger providers UseSentry added by @ric-oliv and @claude in [#5789](https://github.com/getsentry/sentry-dotnet/pull/5789)
+- fix(logging): make Logging.AddSentry() work after UseSentry and ClearProviders() by @ric-oliv and @claude in [#5776](https://github.com/getsentry/sentry-dotnet/pull/5776)
+- fix(hosting): start the SDK during Build() even when the app clears or replaces logger providers by @ric-oliv and @claude in [#5772](https://github.com/getsentry/sentry-dotnet/pull/5772)
+- fix(nlog): stack overflow when Debug is on and NLog handles ILogger by @jamescrosswell and @claude in [#5823](https://github.com/getsentry/sentry-dotnet/pull/5823)
+- fix(otlp): don't configure an automatic OTel propagator by @jamescrosswell in [#5319](https://github.com/getsentry/sentry-dotnet/pull/5319)
+
+## 6.13.0
+
+### Features ✨
+
+#### Hangfire
+
+- feat(hangfire): Add an option to monitor all recurring jobs by @wedamija and @claude in [#5742](https://github.com/getsentry/sentry-dotnet/pull/5742)
+- Hangfire recurring jobs marked with `[SentryMonitorSlug]` now send their cron schedule and time zone with the check-in, so Sentry creates the monitor if it doesn't exist yet. This is on by default: on upgrade, existing monitors take their schedule and time zone from the recurring job on its next run (other monitor settings are kept). To keep managing schedules in Sentry, opt out with `UseSentry(o => o.SendMonitorConfig = false)`. by @wedamija and @claude in [#5665](https://github.com/getsentry/sentry-dotnet/pull/5665)
+
+#### Other
+
+- feat(aspnetcore): add UseSentry overloads on WebApplicationBuilder by @ric-oliv and @claude in [#5720](https://github.com/getsentry/sentry-dotnet/pull/5720)
+- feat(quartz): Add an option to monitor all scheduled jobs by @wedamija, @michaelmairegger and 3 others in [#5741](https://github.com/getsentry/sentry-dotnet/pull/5741)
+- Add `Sentry.Quartz3`, an integration for Quartz.NET 3.x (3.6 and later) on .NET Framework 4.6.2+ and .NET 8+ by @wedamija, @michaelmairegger and 3 others in [#5668](https://github.com/getsentry/sentry-dotnet/pull/5668)
+  - Register it with `services.AddQuartz(q => q.AddJobListener<SentryJobListener>())` or `scheduler.ListenerManager.AddJobListener(new SentryJobListener())`
+  - Jobs marked with `[SentryMonitorSlug]` send a Sentry Crons check-in for every run, with the trigger's cron or interval schedule as the monitor config, so monitors are created and kept up to date automatically
+  - Quartz.NET 3.x has no job middleware, so unlike `Sentry.Quartz` this doesn't run each job in its own scope or capture the exceptions jobs throw
+- Add `Sentry.Quartz`, an integration for Quartz.NET 4.x by @michaelmairegger, @jamescrosswell and 3 others in [#5505](https://github.com/getsentry/sentry-dotnet/pull/5505)
+  - `services.AddQuartz(q => q.AddSentry())` runs each job in its own scope and trace, tagged with its job key, and captures the exceptions jobs throw
+  - Jobs marked with `[SentryMonitorSlug]` send a Sentry Crons check-in for every run, with the trigger's cron or interval schedule as the monitor config, so monitors are created and kept up to date automatically
+  - `SentryQuartzOptions.ConfigureMonitorOptions` customizes thresholds or the schedule, and `SendMonitorConfig = false` sends check-ins without a schedule
+- feat: add SentrySdk.WithMonitor to run a job with cron check-ins and create the monitor from code by @wedamija, @claude and 2 others in [#5664](https://github.com/getsentry/sentry-dotnet/pull/5664)
+
+### Fixes 🐛
+
+#### Maui
+
+- fix(maui): CreateElementEventsBreadcrumbs set in code is no longer overwritten by @jamescrosswell and @claude in [#5861](https://github.com/getsentry/sentry-dotnet/pull/5861)
+- fix(maui): report in_foreground for apps using the UIScene lifecycle by @jamescrosswell and @claude in [#5730](https://github.com/getsentry/sentry-dotnet/pull/5730)
+
+#### Other
+
+- fix(android): drop native events when BeforeSend conversion fails by @osamashtayat and @codex in [#5868](https://github.com/getsentry/sentry-dotnet/pull/5868)
+- fix(aspnetcore): start the SDK when the host starts, not on the first request by @ric-oliv and @claude in [#5721](https://github.com/getsentry/sentry-dotnet/pull/5721)
+- fix(ios): an exception in a native scope callback no longer recurses until the stack overflows by @jamescrosswell and @claude in [#5877](https://github.com/getsentry/sentry-dotnet/pull/5877)
+- fix(logging): Logging:Sentry:LogLevel category entries no longer filter breadcrumbs and events by @jamescrosswell and @claude in [#5872](https://github.com/getsentry/sentry-dotnet/pull/5872)
+- fix: automatically collected HTTP headers with sensitive names, such as `Set-Cookie`, `X-Api-Key` and `X-Auth-Token`, now have their values replaced with `[Filtered]`, regardless of `SendDefaultPii` by @jamescrosswell and @claude in [#5890](https://github.com/getsentry/sentry-dotnet/pull/5890)
+- Sessions on iOS, Mac Catalyst and Android now pause when the app moves to the background. A background longer than `AutoSessionTrackingInterval` ends the session, and an app killed in the background reports `exited` instead of `abnormal`. by @bitsandfoxes, @claude and @jamescrosswell in [#5863](https://github.com/getsentry/sentry-dotnet/pull/5863)
+- On those platforms, background launches no longer start a session, the same as in sentry-java and sentry-cocoa. On iOS and Mac Catalyst, sessions now start when the app first becomes active, so a crash before that no longer counts as a crashed session. by @bitsandfoxes, @claude and @jamescrosswell in [#5863](https://github.com/getsentry/sentry-dotnet/pull/5863)
+- fix: a timed-out flush no longer lets cached envelopes be sent concurrently by @jamescrosswell and @claude in [#5878](https://github.com/getsentry/sentry-dotnet/pull/5878)
+- fix: iOS NativeAOT apps using TrimMode=partial crash at launch in SentryObjCOptions.set_BeforeSend by @jamescrosswell and @claude in [#5857](https://github.com/getsentry/sentry-dotnet/pull/5857)
+- fix: transactions left unsampled by an upstream trace decision are no longer reported as `backpressure` drops in client reports by @chiliec in [#5841](https://github.com/getsentry/sentry-dotnet/pull/5841)
+- fix: drop attachments whose stream turns out empty when the envelope is sent by @bitsandfoxes and @claude in [#5787](https://github.com/getsentry/sentry-dotnet/pull/5787)
+- fix: upload symbols and create releases when publishing Native AOT with the .NET 11 SDK by @jamescrosswell and @claude in [#5731](https://github.com/getsentry/sentry-dotnet/pull/5731)
+- fix: don't upload pre-trim PDBs for trimmed iOS and Mac Catalyst builds by @jamescrosswell and @claude in [#5732](https://github.com/getsentry/sentry-dotnet/pull/5732)
+- fix: avoid first-chance exception when getting length of non-seekable attachment streams by @bitsandfoxes and @ric-oliv in [#5736](https://github.com/getsentry/sentry-dotnet/pull/5736)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Java SDK to v8.63.0 by @ric-oliv with @github-actions and @sentry-junior in [#5886](https://github.com/getsentry/sentry-dotnet/pull/5886)
+- chore(deps): update Cocoa SDK to v9.33.0 by @ric-oliv and @claude with @github-actions in [#5880](https://github.com/getsentry/sentry-dotnet/pull/5880)
+- chore(deps): update Native SDK to v0.17.6 by @github-actions in [#5879](https://github.com/getsentry/sentry-dotnet/pull/5879)
+- chore(deps): update Cocoa SDK to v9.32.0 by @jamescrosswell and @claude with @github-actions in [#5835](https://github.com/getsentry/sentry-dotnet/pull/5835)
+- chore(deps): update Native SDK to v0.17.5 by @github-actions in [#5826](https://github.com/getsentry/sentry-dotnet/pull/5826)
+- chore(deps): update Java SDK to v8.62.0 by @github-actions in [#5824](https://github.com/getsentry/sentry-dotnet/pull/5824)
+- chore(deps): update Java SDK to v8.61.1 by @github-actions in [#5777](https://github.com/getsentry/sentry-dotnet/pull/5777)
+- chore(deps): update CLI to v3.8.2 by @github-actions in [#5778](https://github.com/getsentry/sentry-dotnet/pull/5778)
+- chore(deps): update Cocoa SDK to v9.31.0 by @ric-oliv and @claude with @github-actions in [#5769](https://github.com/getsentry/sentry-dotnet/pull/5769)
+- chore(deps): update CLI to v3.8.1 by @github-actions in [#5768](https://github.com/getsentry/sentry-dotnet/pull/5768)
+- chore(deps): update Native SDK to v0.17.4 by @github-actions in [#5743](https://github.com/getsentry/sentry-dotnet/pull/5743)
+- chore(deps): update Java SDK to v8.61.0 by @jamescrosswell and @claude with @github-actions in [#5734](https://github.com/getsentry/sentry-dotnet/pull/5734)
+- chore(deps): update Cocoa SDK to v9.30.2 by @github-actions in [#5735](https://github.com/getsentry/sentry-dotnet/pull/5735)
+- chore(deps): update Native SDK to v0.17.3 by @github-actions in [#5717](https://github.com/getsentry/sentry-dotnet/pull/5717)
+
+### Other
+
+- chore(warden): Enable incremental review by @Jeffreyhung with @sentry-junior in [#5883](https://github.com/getsentry/sentry-dotnet/pull/5883)
+- perf: reduce allocations in ConfigureScope callbacks by @XAN9xXx in [#5856](https://github.com/getsentry/sentry-dotnet/pull/5856)
+- perf: reduce allocations when pushing scopes via ILogger.BeginScope by @martincostello and @claude in [#5828](https://github.com/getsentry/sentry-dotnet/pull/5828)
+
+## 6.12.1
+
+### Fixes 🐛
+
+- fix: builds no longer fail when symbol upload or release creation is enabled but no Sentry auth token is available by @jamescrosswell in [#5705](https://github.com/getsentry/sentry-dotnet/pull/5705)
+- fix: count exception filter and exception processor failures as callback_error, and stop dropping events when an SDK processor fails by @jamescrosswell in [#5688](https://github.com/getsentry/sentry-dotnet/pull/5688)
+- fix: SentryCreateRelease uses the assembly's informational version and no longer requires UseSentryCLI by @jamescrosswell in [#5679](https://github.com/getsentry/sentry-dotnet/pull/5679)
+- fix: accept breadcrumbs as {"values": [...]} when deserializing events and transactions by @jamescrosswell in [#5673](https://github.com/getsentry/sentry-dotnet/pull/5673)
+- fix: capturing with a configureScope callback no longer re-runs BeforeBreadcrumb or re-syncs the scope to native SDKs by @jamescrosswell in [#5653](https://github.com/getsentry/sentry-dotnet/pull/5653)
+- fix: accept Unix epoch timestamps when deserializing breadcrumbs, transactions, spans and client reports by @jamescrosswell in [#5672](https://github.com/getsentry/sentry-dotnet/pull/5672)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Java SDK to v8.60.0 by @github-actions in [#5696](https://github.com/getsentry/sentry-dotnet/pull/5696)
+- chore(deps): update Cocoa SDK to v9.30.1 by @github-actions in [#5697](https://github.com/getsentry/sentry-dotnet/pull/5697)
+- chore(deps): update Native SDK to v0.17.2 by @github-actions in [#5680](https://github.com/getsentry/sentry-dotnet/pull/5680)
+- chore(deps): update Java SDK to v8.59.0 by @github-actions in [#5661](https://github.com/getsentry/sentry-dotnet/pull/5661)
+
+### Other
+
+- perf: counting discarded telemetry for client reports no longer allocates by @jamescrosswell in [#5687](https://github.com/getsentry/sentry-dotnet/pull/5687)
+- ci: upgrade ubuntu 20.04/22.04 runners to 24.04 by @joshuarli in [#5667](https://github.com/getsentry/sentry-dotnet/pull/5667)
+
+## 6.12.0
+
+### Features ✨
+
+- feat(otel): mark span processor based OpenTelemetry setup methods as obsolete by @jamescrosswell in [#5586](https://github.com/getsentry/sentry-dotnet/pull/5586)
+
+### Fixes 🐛
+
+- fix(blazor): logging options set in UseSentry now take effect by @ric-oliv in [#5640](https://github.com/getsentry/sentry-dotnet/pull/5640)
+- fix(log4net): send event properties as log attributes on log4net 3.x by @jamescrosswell in [#5559](https://github.com/getsentry/sentry-dotnet/pull/5559)
+- fix: TraceIgnoreStatusCodes no longer drops outgoing HTTP requests traced with OpenTelemetry by @jamescrosswell in [#5643](https://github.com/getsentry/sentry-dotnet/pull/5643)
+- fix: an exception in BeforeSend or BeforeSendTransaction now drops the item instead of sending it by @jamescrosswell in [#5610](https://github.com/getsentry/sentry-dotnet/pull/5610)
+- fix: telemetry dropped by user callbacks and by validation is now counted in client reports by @jamescrosswell in [#5607](https://github.com/getsentry/sentry-dotnet/pull/5607)
+- fix: exceptions thrown from BeforeBreadcrumb, log filters and BeforeScreenshotCapture no longer reach the application by @jamescrosswell in [#5606](https://github.com/getsentry/sentry-dotnet/pull/5606)
+- fix: transaction processors no longer discard each other's results by @jamescrosswell in [#5621](https://github.com/getsentry/sentry-dotnet/pull/5621)
+- fix: Throw ArgumentException for empty traceId in DynamicSamplingContext by @chiliec in [#5599](https://github.com/getsentry/sentry-dotnet/pull/5599)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Cocoa SDK to v9.30.0 by @github-actions in [#5656](https://github.com/getsentry/sentry-dotnet/pull/5656)
+- chore(deps): update Cocoa SDK to v9.29.2 by @github-actions in [#5624](https://github.com/getsentry/sentry-dotnet/pull/5624)
+- chore(deps): update Java SDK to v8.58.0 by @github-actions in [#5622](https://github.com/getsentry/sentry-dotnet/pull/5622)
+- chore(deps): update Native SDK to v0.17.1 by @github-actions in [#5625](https://github.com/getsentry/sentry-dotnet/pull/5625)
+- chore(deps): update Native SDK to v0.17.0 by @github-actions in [#5614](https://github.com/getsentry/sentry-dotnet/pull/5614)
+
+### Other
+
+- meta: remove duplicate Blank Issue template by @SatvikMishra08 in [#5601](https://github.com/getsentry/sentry-dotnet/pull/5601)
+
+## 6.11.1
+
+### Fixes 🐛
+
+- fix(cocoa): iOS and Mac Catalyst apps no longer crash in `[NSURLSessionTask cancel]` when a request is cancelled after it has already completed with `Native.EnableSwizzling` enabled (Cocoa SDK v9.29.0). Note that native crashes now set `mechanism.synthetic`, so expect a one-time regrouping of existing crash issues as your app adopts this version. by @github-actions in [#5596](https://github.com/getsentry/sentry-dotnet/pull/5596)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Native SDK to v0.16.8 by @github-actions in [#5600](https://github.com/getsentry/sentry-dotnet/pull/5600)
+- chore(deps): raise the OpenTelemetry floor to 1.12.0 by @jamescrosswell in [#5588](https://github.com/getsentry/sentry-dotnet/pull/5588)
+- chore(deps): update Java SDK to v8.57.0 by @github-actions in [#5590](https://github.com/getsentry/sentry-dotnet/pull/5590)
+- chore(deps): update CLI to v3.8.0 by @github-actions in [#5591](https://github.com/getsentry/sentry-dotnet/pull/5591)
+- chore(deps): update Java SDK to v8.56.0 by @github-actions in [#5562](https://github.com/getsentry/sentry-dotnet/pull/5562)
+- chore(deps): update Cocoa SDK to v9.28.0 by @github-actions in [#5561](https://github.com/getsentry/sentry-dotnet/pull/5561)
+- chore(deps): update Native SDK to v0.16.6 by @github-actions in [#5563](https://github.com/getsentry/sentry-dotnet/pull/5563)
+
+### Other
+
+- test: add ASP.NET Core blocking detection integration tests by @z0rimo in [#5578](https://github.com/getsentry/sentry-dotnet/pull/5578)
+
+## 6.11.0
+
+### Features ✨
+
+- feat: Expose StringOrRegex discriminator by @limbonaut in [#5543](https://github.com/getsentry/sentry-dotnet/pull/5543)
+- feat: Provide the exception in the Hint passed to BeforeBreadcrumb by @jamescrosswell in [#5523](https://github.com/getsentry/sentry-dotnet/pull/5523)
+
+### Fixes 🐛
+
+- fix: isolate TracesSampler callback failures by @elkampu in [#5545](https://github.com/getsentry/sentry-dotnet/pull/5545)
+- fix: validate envelope item payload lengths before allocating a read buffer by @thaildhe172591 in [#5541](https://github.com/getsentry/sentry-dotnet/pull/5541)
+- fix: discard corrupt cache files instead of looping on them (resulting in an OOM exception) by @lgarczyn in [#5507](https://github.com/getsentry/sentry-dotnet/pull/5507)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Cocoa SDK to v9.27.0 by @github-actions in [#5539](https://github.com/getsentry/sentry-dotnet/pull/5539)
+- chore(deps): update Java SDK to v8.55.0 by @github-actions in [#5538](https://github.com/getsentry/sentry-dotnet/pull/5538)
+- chore(deps): update Native SDK to v0.16.5 by @github-actions in [#5532](https://github.com/getsentry/sentry-dotnet/pull/5532)
+
+## 6.10.0
+
+### Features ✨
+
+- feat: Logs sent via `SentrySdk.Logger` no longer require `EnableLogs` by @jamescrosswell in [#5512](https://github.com/getsentry/sentry-dotnet/pull/5512)
+- feat: `SentryOptions.EnableMetrics` is obsolete and ignored by @jamescrosswell in [#5509](https://github.com/getsentry/sentry-dotnet/pull/5509)
+
+### Fixes 🐛
+
+- fix: Prevent managed exceptions from leaking as NSExceptions, resulting in duplicate exception capture on iOS by @jpnurmi in [#5525](https://github.com/getsentry/sentry-dotnet/pull/5525)
+- fix(profiling): release the EventPipe session when the SDK shuts down by @jamescrosswell in [#5470](https://github.com/getsentry/sentry-dotnet/pull/5470)
+- fix: Memory leak in Sentry.Profiling due to EventLog interning tables growing indefinitely by @jamescrosswell in [#5503](https://github.com/getsentry/sentry-dotnet/pull/5503)
+- fix: Attachments not being sent properly when Spotlight is enabled by @XAN9xXx in [#5511](https://github.com/getsentry/sentry-dotnet/pull/5511)
+- fix: Heap dump files are now deleted from disk once they have been sent to Sentry by @XAN9xXx in [#5481](https://github.com/getsentry/sentry-dotnet/pull/5481)
+- fix: populate sentry.sdk.name and sentry.sdk.version for console apps by @zkasuran in [#5483](https://github.com/getsentry/sentry-dotnet/pull/5483)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Java SDK to v8.54.0 by @github-actions in [#5517](https://github.com/getsentry/sentry-dotnet/pull/5517)
+- chore(deps): update Cocoa SDK to v9.26.1 by @github-actions in [#5516](https://github.com/getsentry/sentry-dotnet/pull/5516)
+- chore(deps): update CLI to v3.7.0 by @github-actions in [#5520](https://github.com/getsentry/sentry-dotnet/pull/5520)
+- chore(deps): update Native SDK to v0.16.4 by @github-actions in [#5508](https://github.com/getsentry/sentry-dotnet/pull/5508)
+- chore(deps): update Java SDK to v8.53.0 by @github-actions in [#5484](https://github.com/getsentry/sentry-dotnet/pull/5484)
+
+### Other
+
+- deps: update perfview (removes the .il suffix from profile module names) by @jamescrosswell in [#5502](https://github.com/getsentry/sentry-dotnet/pull/5502)
+
+## 6.9.0
+
+### Features ✨
+
+- feat: Allow users to control Mechanism.Handled for captured exceptions by @vladbrincoveanu in [#5449](https://github.com/getsentry/sentry-dotnet/pull/5449)
+
+### Fixes 🐛
+
+- fix(serilog): logs from application namespaces beginning with "Sentry" are discarded by @jamescrosswell in [#5456](https://github.com/getsentry/sentry-dotnet/pull/5456)
+- fix: rate limit on one data category no longer blocks all others by @jamescrosswell in [#5482](https://github.com/getsentry/sentry-dotnet/pull/5482)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Native SDK to v0.16.3 by @github-actions in [#5486](https://github.com/getsentry/sentry-dotnet/pull/5486)
+- chore(deps): update Cocoa SDK to v9.26.0 by @github-actions in [#5485](https://github.com/getsentry/sentry-dotnet/pull/5485)
+- chore(deps): update Cocoa SDK to v9.25.0 by @github-actions in [#5472](https://github.com/getsentry/sentry-dotnet/pull/5472)
+- chore(deps): update Native SDK to v0.16.2 by @github-actions in [#5477](https://github.com/getsentry/sentry-dotnet/pull/5477)
+- chore(deps): update Java SDK to v8.52.0 by @github-actions in [#5471](https://github.com/getsentry/sentry-dotnet/pull/5471)
+- chore(deps): update Cocoa SDK to v9.24.0 by @github-actions in [#5460](https://github.com/getsentry/sentry-dotnet/pull/5460)
+- chore(deps): update Java SDK to v8.51.0 by @github-actions in [#5457](https://github.com/getsentry/sentry-dotnet/pull/5457)
+- chore(deps): update Native SDK to v0.16.1 by @github-actions in [#5459](https://github.com/getsentry/sentry-dotnet/pull/5459)
+- chore(deps): update Native SDK to v0.16.0 by @github-actions in [#5452](https://github.com/getsentry/sentry-dotnet/pull/5452)
+- chore(deps): update Java SDK to v8.50.1 by @github-actions in [#5441](https://github.com/getsentry/sentry-dotnet/pull/5441)
+- chore(deps): update CLI to v3.6.2 by @github-actions in [#5443](https://github.com/getsentry/sentry-dotnet/pull/5443)
+- chore(deps): update Cocoa SDK to v9.23.0 by @github-actions in [#5442](https://github.com/getsentry/sentry-dotnet/pull/5442)
+
+### Other
+
+- ref: migrate Cocoa bindings from PrivateSentrySDKOnly to SentryObjCSDK.internal by @jamescrosswell in [#5409](https://github.com/getsentry/sentry-dotnet/pull/5409)
+
+## 6.8.0
+
+### Features ✨
+
+#### Logs
+
+- feat(logs): add `log4net` integration by @Flash0ver in [#5172](https://github.com/getsentry/sentry-dotnet/pull/5172)
+- feat(logs): add `NLog` integration by @Flash0ver in [#5176](https://github.com/getsentry/sentry-dotnet/pull/5176)
+
+#### Other
+
+- feat(serilog): support restrictedToMinimumLevel when configuring Serilog in code by @jamescrosswell in [#5181](https://github.com/getsentry/sentry-dotnet/pull/5181)
+- Attachments can now be sent with transactions by setting `AddToTransactions` on `SentryAttachment` [#5182](<https://github.com/getsentry/sentry-dotnet/pull/5182>) by @jamescrosswell in [#5182](https://github.com/getsentry/sentry-dotnet/pull/5182)
+- Added `SentrySdk.RecordTransaction` to record already-completed transactions and spans (e.g. replayed through a proxy) [#5333](https://github.com/getsentry/sentry-dotnet/pull/5333) by @jamescrosswell in [#5333](https://github.com/getsentry/sentry-dotnet/pull/5333)
+- The `Environment` set on the `Scope` now gets synchronized to the native layers (`sentry-cocoa` and `sentry-native`) by @bitsandfoxes in [#5365](https://github.com/getsentry/sentry-dotnet/pull/5365)
+
+### Fixes 🐛
+
+- fix: `SentrySpanProcessor` no longer leaks spans whose Activity never ends (e.g. aborted requests); the Activity is now held via a `WeakReference` so orphaned spans are pruned once it is garbage-collected. by @Ermabo in [#5393](https://github.com/getsentry/sentry-dotnet/pull/5393)
+- The SDK was incorrectly ignoring server rate limits for errors, check-ins, and logs by @jamescrosswell in [#5412](https://github.com/getsentry/sentry-dotnet/pull/5412)
+- fix: BackpressureMonitor.Dispose() no longer deadlocks on single-threaded targets by @jamescrosswell in [#5330](https://github.com/getsentry/sentry-dotnet/pull/5330)
+- fix: Create a single TaskBlockingListener per process for CaptureBlockingCalls by @jamescrosswell in [#5381](https://github.com/getsentry/sentry-dotnet/pull/5381)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update CLI to v3.6.1 by @github-actions in [#5417](https://github.com/getsentry/sentry-dotnet/pull/5417)
+- chore(deps): update Native SDK to v0.15.4 by @github-actions in [#5416](https://github.com/getsentry/sentry-dotnet/pull/5416)
+- chore(deps): update Cocoa SDK to v9.22.0 by @github-actions in [#5395](https://github.com/getsentry/sentry-dotnet/pull/5395)
+- chore(deps): update Java SDK to v8.49.0 by @github-actions in [#5398](https://github.com/getsentry/sentry-dotnet/pull/5398)
+
+### Other
+
+- ci: drop install-zstd workaround by @jpnurmi in [#5391](https://github.com/getsentry/sentry-dotnet/pull/5391)
+- docs: add Sentry.OpenTelemetry.Exporter to README.md by @Flash0ver in [#5194](https://github.com/getsentry/sentry-dotnet/pull/5194)
+- meta: Update CODEOWNERS by @Flash0ver in [#5386](https://github.com/getsentry/sentry-dotnet/pull/5386)
+
+## 6.7.0
+
+### Features ✨
+
+- feat(android): expose tombstone options via SentryOptions.Native by @jamescrosswell in [#5226](https://github.com/getsentry/sentry-dotnet/pull/5226)
+- Add `IgnoreTransactions` option to filter out transactions by name, matching substrings or regular expressions against the transaction name ([#5377](https://github.com/getsentry/sentry-dotnet/pull/5377)) by @Adham-Kiwan in [#5377](https://github.com/getsentry/sentry-dotnet/pull/5377)
+- feat: Add BeforeSendFeedback callback to inspect, modify, or drop user feedback before it's sent by @vladbrincoveanu in [#5361](https://github.com/getsentry/sentry-dotnet/pull/5361)
+- Add public API for checking unhandled exceptions (`SentryEventExtensions.IsFromUnhandledException`) and terminal exceptions (`SentryEventExtensions.IsFromTerminalException`) by @jamescrosswell in [#5177](https://github.com/getsentry/sentry-dotnet/pull/5177)
+- feat: Add PreferTransactionNameProvider option by @jamescrosswell in [#5159](https://github.com/getsentry/sentry-dotnet/pull/5159)
+- feat: Add exponential backoff and log deduplication to Spotlight by @mattico in [#5025](https://github.com/getsentry/sentry-dotnet/pull/5025)
+
+### Fixes 🐛
+
+- fix(otel): only set Scope.Transaction in SentrySpanProcessor when null by @tsushanth in [#5337](https://github.com/getsentry/sentry-dotnet/pull/5337)
+- fix: LNK4291 on Native AOT WinExe with Control Flow Guard by @jamescrosswell in [#5298](https://github.com/getsentry/sentry-dotnet/pull/5298)
+- fix: OpenTelemetry transactions for failed requests keep their route name and otel context by @jamescrosswell in [#5310](https://github.com/getsentry/sentry-dotnet/pull/5310)
+- fix: populate Default attributes on structured logs from current scope by @jamescrosswell in [#5216](https://github.com/getsentry/sentry-dotnet/pull/5216)
+- fix: [.NET 10] PageNavigationExtensions updated for public Page properties by @nor0x in [#5278](https://github.com/getsentry/sentry-dotnet/pull/5278)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Java SDK to v8.48.0 by @github-actions in [#5360](https://github.com/getsentry/sentry-dotnet/pull/5360)
+- chore(deps): update Cocoa SDK to v9.21.0 by @github-actions in [#5359](https://github.com/getsentry/sentry-dotnet/pull/5359)
+- chore(deps): update Native SDK to v0.15.3 by @github-actions in [#5353](https://github.com/getsentry/sentry-dotnet/pull/5353)
+- chore(deps): update Cocoa SDK to v9.20.0 by @github-actions in [#5354](https://github.com/getsentry/sentry-dotnet/pull/5354)
+- chore(deps): update Java SDK to v8.47.0 by @github-actions in [#5338](https://github.com/getsentry/sentry-dotnet/pull/5338)
+- chore(deps): update Cocoa SDK to v9.19.1 by @github-actions in [#5336](https://github.com/getsentry/sentry-dotnet/pull/5336)
+- chore(deps): update CLI to v3.6.0 by @github-actions in [#5329](https://github.com/getsentry/sentry-dotnet/pull/5329)
+- chore(deps): update Cocoa SDK to v9.19.0 by @github-actions in [#5316](https://github.com/getsentry/sentry-dotnet/pull/5316)
+- chore(deps): update Java SDK to v8.46.0 by @github-actions in [#5321](https://github.com/getsentry/sentry-dotnet/pull/5321)
+- chore(deps): update Java SDK to v8.45.0 by @github-actions in [#5315](https://github.com/getsentry/sentry-dotnet/pull/5315)
+- chore(deps): update Native SDK to v0.15.2 by @github-actions in [#5309](https://github.com/getsentry/sentry-dotnet/pull/5309)
+- chore(deps): update Cocoa SDK to v9.18.0 by @github-actions in [#5264](https://github.com/getsentry/sentry-dotnet/pull/5264)
+- chore(deps): update Java SDK to v8.44.1 by @github-actions in [#5263](https://github.com/getsentry/sentry-dotnet/pull/5263)
+- chore(deps): update CLI to v3.5.1 by @github-actions in [#5279](https://github.com/getsentry/sentry-dotnet/pull/5279)
+- chore(deps): update Native SDK to v0.15.1 by @github-actions in [#5282](https://github.com/getsentry/sentry-dotnet/pull/5282)
+
+### Other
+
+- Added Sentry.Samples.OpenTelemetry.MongoDB by @jamescrosswell in [#5335](https://github.com/getsentry/sentry-dotnet/pull/5335)
+- docs: add XML comments for boolean return of `Sentry.Extensions.Logging` Filters by @Flash0ver in [#5297](https://github.com/getsentry/sentry-dotnet/pull/5297)
+- LatestWindowsTfm added to Directory.Build.props by @nor0x in [#5277](https://github.com/getsentry/sentry-dotnet/pull/5277)
+
+## 6.6.0
+
+### Features ✨
+
+- feat: propagate trace to `sentry-android` and `sentry-cocoa` by @bitsandfoxes in [#5244](https://github.com/getsentry/sentry-dotnet/pull/5244)
+- feat: User.Id can now be overriden (set to null) in Global mode by @jamescrosswell in [#5039](https://github.com/getsentry/sentry-dotnet/pull/5039)
+- feat: Implement strict trace continuation by @giortzisg in [#4981](https://github.com/getsentry/sentry-dotnet/pull/4981)
+
+### Fixes 🐛
+
+- fix: return early from AddSentryOtlpExporter when DSN is the disable-SDK sentinel by @jamescrosswell in [#5247](https://github.com/getsentry/sentry-dotnet/pull/5247)
+- fix: sync default tags to native layer by @bitsandfoxes in [#5214](https://github.com/getsentry/sentry-dotnet/pull/5214)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Cocoa SDK to v9.14.0 by @github-actions[bot] in [#5252](https://github.com/getsentry/sentry-dotnet/pull/5252)
+- chore(deps): update Java SDK to v8.42.0 by @github-actions[bot] in [#5208](https://github.com/getsentry/sentry-dotnet/pull/5208)
+
+### Other
+
+- release: 6.6.0 by @jamescrosswell in [0140be0a](https://github.com/getsentry/sentry-dotnet/commit/0140be0a3b98ee01ff53097a5289bc6e7b703957)
+- chore: update scripts/update-cli.ps1 to 3.4.3 by @github-actions[bot] in [#5251](https://github.com/getsentry/sentry-dotnet/pull/5251)
+- ci: update the Update Dependencies workflow by @Flash0ver in [#5175](https://github.com/getsentry/sentry-dotnet/pull/5175)
+- chore: update modules/sentry-native to 0.14.2 by @github-actions[bot] in [#5229](https://github.com/getsentry/sentry-dotnet/pull/5229)
+- chore: update modules/sentry-cocoa to 9.13.0 by @github-actions[bot] in [#5221](https://github.com/getsentry/sentry-dotnet/pull/5221)
+- chore: update scripts/update-cli.ps1 to 3.4.2 by @github-actions[bot] in [#5220](https://github.com/getsentry/sentry-dotnet/pull/5220)
+- chore: update modules/sentry-cocoa to 9.12.1 by @github-actions[bot] in [#5207](https://github.com/getsentry/sentry-dotnet/pull/5207)
+
+## 6.5.0
+
+### Features ✨
+
+- feat: Add support to send OTEL traces via OTLP by @jamescrosswell in [#4899](https://github.com/getsentry/sentry-dotnet/pull/4899)
+
+### Fixes 🐛
+
+- fix(unity): update `SentryEvent` to have `IsCaptured` to allow dropping screenshots of filtered events by @JoshuaMoelans in [#5162](https://github.com/getsentry/sentry-dotnet/pull/5162)
+- fix: Memory leak when filtered Activities get garbage collected before `PruneFilteredSpans` runs by @jamescrosswell in [#5186](https://github.com/getsentry/sentry-dotnet/pull/5186)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Cocoa SDK to v9.12.0 by @github-actions in [#5179](https://github.com/getsentry/sentry-dotnet/pull/5179)
+- chore(deps): update CLI to v3.4.1 by @github-actions in [#5171](https://github.com/getsentry/sentry-dotnet/pull/5171)
+- chore(deps): update Native SDK to v0.13.8 by @github-actions in [#5165](https://github.com/getsentry/sentry-dotnet/pull/5165)
+- chore(deps): update Java SDK to v8.40.0 by @github-actions in [#5161](https://github.com/getsentry/sentry-dotnet/pull/5161)
+- chore(deps): update Cocoa SDK to v9.11.0 by @github-actions in [#5160](https://github.com/getsentry/sentry-dotnet/pull/5160)
+- chore(deps): update CLI to v3.4.0 by @github-actions in [#5145](https://github.com/getsentry/sentry-dotnet/pull/5145)
+- chore(deps): update Java SDK to v8.39.1 by @github-actions in [#5144](https://github.com/getsentry/sentry-dotnet/pull/5144)
+
+### Other
+
+- perf(logs): avoid string allocation when no parameters are passed by @Flash0ver in [#4697](https://github.com/getsentry/sentry-dotnet/pull/4697)
+- chore: fix missing skill by @jamescrosswell in [#5134](https://github.com/getsentry/sentry-dotnet/pull/5134)
+
+## 6.4.1
+
+### Fixes 🐛
+
+- fix: prevent redundant native exceptions on Android/CoreCLR by @jpnurmi in [#5127](https://github.com/getsentry/sentry-dotnet/pull/5127)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Java SDK to v8.39.0 by @github-actions in [#5137](https://github.com/getsentry/sentry-dotnet/pull/5137)
+- chore(deps): update Native SDK to v0.13.7 by @github-actions in [#5136](https://github.com/getsentry/sentry-dotnet/pull/5136)
+
+## 6.4.0
+
+### Features ✨
+
+- feat: Add network details for session replay on iOS by @jamescrosswell in [#4891](https://github.com/getsentry/sentry-dotnet/pull/4891)
+- feat: Add option to exclude certain HTTP statuses from tracing by @jamescrosswell in [#5034](https://github.com/getsentry/sentry-dotnet/pull/5034)
+
+### Fixes 🐛
+
+- fix: memory leak when profiling is enabled by @jamescrosswell in [#5133](https://github.com/getsentry/sentry-dotnet/pull/5133)
+- fix: prevent redundant native exceptions on iOS by @jpnurmi in [#5126](https://github.com/getsentry/sentry-dotnet/pull/5126)
+- fix: prevent redundant native exceptions on Android/Mono by @jpnurmi in [#4676](https://github.com/getsentry/sentry-dotnet/pull/4676)
+  - Note: opt in by setting `options.Native.ExperimentalOptions.SignalHandlerStrategy` to `Sentry.Android.SignalHandlerStrategy.ChainAtStart`
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Cocoa SDK to v9.10.0 by @github-actions in [#5132](https://github.com/getsentry/sentry-dotnet/pull/5132)
+- chore(deps): update Cocoa SDK to v9.9.0 by @github-actions in [#5115](https://github.com/getsentry/sentry-dotnet/pull/5115)
+- chore(deps): update Java SDK to v8.38.0 by @github-actions in [#5124](https://github.com/getsentry/sentry-dotnet/pull/5124)
+
+## 6.3.2
+
+### Dependencies ⬆️
+
+- chore(deps): update Native SDK to v0.13.6 by @github-actions in [#5128](https://github.com/getsentry/sentry-dotnet/pull/5128)
+
+## 6.3.1
+
+### Fixes 🐛
+
+- fix: Workaround FileNotFoundException on Android when recovering sessions by @jamescrosswell in [#5084](https://github.com/getsentry/sentry-dotnet/pull/5084)
+- fix: `CaptureFeedback` now supports multiple attachments correctly by @bitsandfoxes in [#5077](https://github.com/getsentry/sentry-dotnet/pull/5077)
+
+### Dependencies ⬆️
+
+#### Deps
+
+- chore(deps): update Native SDK to v0.13.5 by @github-actions in [#5119](https://github.com/getsentry/sentry-dotnet/pull/5119)
+- chore(deps): update CLI to v3.3.5 by @github-actions in [#5093](https://github.com/getsentry/sentry-dotnet/pull/5093)
+- chore(deps): update Native SDK to v0.13.4 by @github-actions in [#5081](https://github.com/getsentry/sentry-dotnet/pull/5081)
+- chore(deps): update Java SDK to v8.37.1 by @github-actions in [#5071](https://github.com/getsentry/sentry-dotnet/pull/5071)
+- chore(deps): update CLI to v3.3.4 by @github-actions in [#5068](https://github.com/getsentry/sentry-dotnet/pull/5068)
+- chore(deps): update Java SDK to v8.37.0 by @github-actions in [#5069](https://github.com/getsentry/sentry-dotnet/pull/5069)
+- chore(deps): update Cocoa SDK to v9.8.0 by @github-actions in [#5044](https://github.com/getsentry/sentry-dotnet/pull/5044)
+- chore(deps): update Java SDK to v8.36.0 by @github-actions in [#5036](https://github.com/getsentry/sentry-dotnet/pull/5036)
+- chore(deps): update epitaph to 0.1.1 by @github-actions in [#5036](https://github.com/getsentry/sentry-dotnet/pull/5036)
+
+### Other
+
+- chore: Update validate-pr workflow by @stephanie-anderson in [#5108](https://github.com/getsentry/sentry-dotnet/pull/5108)
+- ci: fix workflows that always fail for fork PRs by @jamescrosswell in [#5065](https://github.com/getsentry/sentry-dotnet/pull/5065)
+
+## 6.3.0
 
 ### Features
 
-- Extended `SentryThread` by `Main` to allow indication whether the thread is considered the current main thread ([#4807](https://github.com/getsentry/sentry-dotnet/pull/4807))
+- The _Metrics_ APIs are now stable: removed `Experimental` from `SentrySdk`, `SentryOptions` and `IHub` ([#5023](https://github.com/getsentry/sentry-dotnet/pull/5023))
+- Report a new _Diagnostic_ (`SENTRY1001`) when a Metrics-API is invoked with an unsupported numeric type ([#4840](https://github.com/getsentry/sentry-dotnet/pull/4840))
+
+### Fixes
+
+- Common tags such as `Environment` and `Release` and custom event processors are all now correctly applied to CaptureFeedback events ([#4942](https://github.com/getsentry/sentry-dotnet/pull/4942))
+- Include `Data` set via `ITransactionTracer` in `SentryTransaction` ([#4148](https://github.com/getsentry/sentry-dotnet/pull/4148))
 
 ### Dependencies
 
-- Bump Native SDK from v0.12.2 to v0.12.3 ([#4832](https://github.com/getsentry/sentry-dotnet/pull/4832))
-  - [changelog](https://github.com/getsentry/sentry-native/blob/master/CHANGELOG.md#0123)
-  - [diff](https://github.com/getsentry/sentry-native/compare/0.12.2...0.12.3)
+- Bump Cocoa SDK from v9.5.0 to v9.7.0 ([#4958](https://github.com/getsentry/sentry-dotnet/pull/4958), [#5015](https://github.com/getsentry/sentry-dotnet/pull/5015))
+- Bump CLI from v3.3.0 to v3.3.3 ([#5002](https://github.com/getsentry/sentry-dotnet/pull/5002))
+- Bump Java SDK from v8.34.1 to v8.35.0 ([#5017](https://github.com/getsentry/sentry-dotnet/pull/5017))
+- Bump Native SDK from v0.13.2 to v0.13.3 ([#5045](https://github.com/getsentry/sentry-dotnet/pull/5045))
+
+## 6.2.0
+
+### Features
+
+- Outbound HTTP requests now show in the Network tab for Android Session Replays ([#4860](https://github.com/getsentry/sentry-dotnet/pull/4860))
+
+### Fixes
+
+- The SDK now logs a `Warning` instead of an `Error` when being ratelimited ([#4927](https://github.com/getsentry/sentry-dotnet/pull/4927))
+- Symbolication now works correctly with Android workloads 10.0.102 and later ([#4998](https://github.com/getsentry/sentry-dotnet/pull/4998))
+- `libmonosgen` and `libxamarin` frames no longer show as in-app ([#4960](https://github.com/getsentry/sentry-dotnet/pull/4960))
+
+### Dependencies
+
+- Bump Native SDK from v0.12.6 to v0.13.2 ([#4920](https://github.com/getsentry/sentry-dotnet/pull/4920), [#4929](https://github.com/getsentry/sentry-dotnet/pull/4929), [#4941](https://github.com/getsentry/sentry-dotnet/pull/4941), [#4964](https://github.com/getsentry/sentry-dotnet/pull/4964), [#4996](https://github.com/getsentry/sentry-dotnet/pull/4996))
+- Bump Cocoa SDK from v8.57.3 to v9.5.0 ([#4781](https://github.com/getsentry/sentry-dotnet/pull/4781), [#4928](https://github.com/getsentry/sentry-dotnet/pull/4928), [#4944](https://github.com/getsentry/sentry-dotnet/pull/4944))
+- Bump CLI from v2.58.2 to v3.3.0 ([#4805](https://github.com/getsentry/sentry-dotnet/pull/4805), [#4943](https://github.com/getsentry/sentry-dotnet/pull/4943), [#4973](https://github.com/getsentry/sentry-dotnet/pull/4973))
+  - NOTE: Sentry CLI v3 removed support for the legacy API key authentication method. Sentry CLI now only supports authenticating with Auth Tokens. If you are using API key authentication via `SentryApiKey`, you need to generate an [Auth Token](https://docs.sentry.io/account/auth-tokens/) and use `SentryAuthToken`, instead.
+- Bump Java SDK from v8.32.0 to v8.34.1 ([#4933](https://github.com/getsentry/sentry-dotnet/pull/4933), [#4986](https://github.com/getsentry/sentry-dotnet/pull/4986))
+
+## 6.2.0-alpha.0
+
+### Features
+
+- Add navigation breadcrumbs for Blazor WebAssembly ([#4907](https://github.com/getsentry/sentry-dotnet/pull/4907))
+
+### Dependencies
+
+- Bumped Xamarin.Kotlin.StdLib.Jdk8 to 2.2.20 ([#4876](https://github.com/getsentry/sentry-dotnet/pull/4876))
+- Bumped CommunityToolkit.Mvvm to 8.4.0 ([#4876](https://github.com/getsentry/sentry-dotnet/pull/4876))
+- Bump Java SDK from v8.29.0 to v8.32.0 ([#4843](https://github.com/getsentry/sentry-dotnet/pull/4843))
+
+## 6.1.0
+
+### Features
+
+- Add _experimental_ support for [Sentry trace-connected Metrics](https://docs.sentry.io/product/explore/metrics/) ([#4834](https://github.com/getsentry/sentry-dotnet/pull/4834))
+- Extended `SentryThread` by `Main` to allow indication whether the thread is considered the current main thread ([#4807](https://github.com/getsentry/sentry-dotnet/pull/4807))
+
+### Fixes
+
+- User Feedback now contains additional Context and Tags, like `Environment` and `Release` ([#4883](https://github.com/getsentry/sentry-dotnet/pull/4883))
+- Allow Sentry failures from the Sentry CLI when SENTRY_ALLOW_FAILURE is set ([#4852](https://github.com/getsentry/sentry-dotnet/pull/4852))
+- The SDK now logs a specific error message when envelopes are rejected due to size limits (HTTP 413) ([#4863](https://github.com/getsentry/sentry-dotnet/pull/4863))
+- Fixed thread-safety issue on Android when multiple events are captured concurrently ([#4814](https://github.com/getsentry/sentry-dotnet/pull/4814))
+
+### Dependencies
+
+- Bump Native SDK from v0.12.2 to v0.12.6 ([#4832](https://github.com/getsentry/sentry-dotnet/pull/4832), [#4875](https://github.com/getsentry/sentry-dotnet/pull/4875), [#4892](https://github.com/getsentry/sentry-dotnet/pull/4892), [#4897](https://github.com/getsentry/sentry-dotnet/pull/4897))
+  - [changelog](https://github.com/getsentry/sentry-native/blob/master/CHANGELOG.md#0126)
+  - [diff](https://github.com/getsentry/sentry-native/compare/0.12.2...0.12.6)
 - Bump Java SDK from v8.28.0 to v8.29.0 ([#4817](https://github.com/getsentry/sentry-dotnet/pull/4817))
   - [changelog](https://github.com/getsentry/sentry-java/blob/main/CHANGELOG.md#8290)
   - [diff](https://github.com/getsentry/sentry-java/compare/8.28.0...8.29.0)
@@ -1265,7 +1946,6 @@ If you have compilation errors you can find the affected types or overloads miss
 - The `WithScope` and `WithScopeAsync` methods have been removed. We have discovered that these methods didn't work correctly in certain desktop contexts, especially when using a global scope. ([#2717](https://github.com/getsentry/sentry-dotnet/pull/2717))
 
   Replace your usage of `WithScope` with overloads of `Capture*` methods:
-
   - `SentrySdk.CaptureEvent(SentryEvent @event, Action<Scope> scopeCallback)`
   - `SentrySdk.CaptureMessage(string message, Action<Scope> scopeCallback)`
   - `SentrySdk.CaptureException(Exception exception, Action<Scope> scopeCallback)`
@@ -1664,18 +2344,15 @@ There are some functional differences when publishing Native AOT:
 ### Features
 
 - Azure Functions (Isolated Worker/Out-of-Process) support ([#2346](https://github.com/getsentry/sentry-dotnet/pull/2346))
-
   - Initial `beta.1` release. Please give it a try and let us know how it goes!
   - Documentation is TBD. For now, see `/samples/Sentry.Samples.Azure.Functions.Worker`.
 
 - Add `Hint` support ([#2351](https://github.com/getsentry/sentry-dotnet/pull/2351))
-
   - Currently, this allows you to manipulate attachments in the various "before" event delegates.
   - Hints can also be used in event and transaction processors by implementing `ISentryEventProcessorWithHint` or `ISentryTransactionProcessorWithHint`, instead of `ISentryEventProcessor` or `ISentryTransactionProcessor`.
   - Note: Obsoletes the `BeforeSend`, `BeforeSendTransaction`, and `BeforeBreadcrumb` properties on the `SentryOptions` class. They have been replaced with `SetBeforeSend`, `SetBeforeSendTransaction`, and `SetBeforeBreadcrumb` respectively. Each one provides overloads both with and without a `Hint` object.
 
 - Allow setting the active span on the scope ([#2364](https://github.com/getsentry/sentry-dotnet/pull/2364))
-
   - Note: Obsoletes the `Scope.GetSpan` method in favor of a `Scope.Span` property (which now has a setter as well).
 
 - Remove authority from URLs sent to Sentry ([#2365](https://github.com/getsentry/sentry-dotnet/pull/2365))
@@ -1684,7 +2361,6 @@ There are some functional differences when publishing Native AOT:
 ### Fixes
 
 - Fix `EnableTracing` option conflict with `TracesSampleRate` ([#2368](https://github.com/getsentry/sentry-dotnet/pull/2368))
-
   - NOTE: This is a potentially breaking change, as the `TracesSampleRate` property has been made nullable.
     Though extremely uncommon, if you are _retrieving_ the `TracesSampleRate` property for some reason, you will need to account for nulls.
     However, there is no change to the behavior or _typical_ usage of either of these properties.
@@ -1760,12 +2436,10 @@ There are some functional differences when publishing Native AOT:
 ### Dependencies
 
 - Bump Cocoa SDK from v8.3.0 to v8.4.0 ([#2237](https://github.com/getsentry/sentry-dotnet/pull/2237), [#2248](https://github.com/getsentry/sentry-dotnet/pull/2248), [#2251](https://github.com/getsentry/sentry-dotnet/pull/2251), [#2285](https://github.com/getsentry/sentry-dotnet/pull/2285))
-
   - [changelog](https://github.com/getsentry/sentry-cocoa/blob/main/CHANGELOG.md#840)
   - [diff](https://github.com/getsentry/sentry-cocoa/compare/8.3.0...8.4.0)
 
 - Bump CLI from v2.14.4 to v2.17.0 ([#2238](https://github.com/getsentry/sentry-dotnet/pull/2238), [#2244](https://github.com/getsentry/sentry-dotnet/pull/2244), [#2252](https://github.com/getsentry/sentry-dotnet/pull/2252), [#2264](https://github.com/getsentry/sentry-dotnet/pull/2264), [#2292](https://github.com/getsentry/sentry-dotnet/pull/2292))
-
   - [changelog](https://github.com/getsentry/sentry-cli/blob/master/CHANGELOG.md#2170)
   - [diff](https://github.com/getsentry/sentry-cli/compare/2.14.4...2.17.0)
 

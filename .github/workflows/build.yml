@@ -10,6 +10,23 @@ on:
       - "**.md"
   workflow_dispatch:
 
+# While we track a .NET preview or RC, the runtime-deps tag the SDK derives from the runtime
+# version doesn't exist yet, so the container integration tests have to be told which image to
+# use. Which runtimes need pinning varies by release: for .NET 10 it was only linux-musl, for
+# .NET 11 the glibc runtimes need it too because the images moved from noble to resolute.
+#
+# At GA, blank each value whose derived tag exists - do NOT delete them or the steps that use them.
+# They are needed again for every subsequent preview. An empty value is ignored (see
+# integration-test/aot.Tests.ps1), so the SDK goes back to deriving the tag itself.
+#
+# The .NET 11 GA SDK still derives noble for glibc, and there is no 11.0-noble-chiseled image, so
+# glibc stays pinned to the GA resolute tag until https://github.com/dotnet/sdk/issues/53370 is fixed.
+#
+# See CONTRIBUTING.md -> "Upgrading to a new .NET major version".
+env:
+  CONTAINER_BASE_IMAGE_GLIBC: 'mcr.microsoft.com/dotnet/runtime-deps:11.0-resolute-chiseled'
+  CONTAINER_BASE_IMAGE_MUSL: ''
+
 jobs:
   build-sentry-native:
     name: sentry-native (${{ matrix.rid }})
@@ -19,9 +36,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             rid: linux-x64
-          - os: ubuntu-22.04-arm
+          - os: ubuntu-24.04-arm
             rid: linux-arm64
           - os: ubuntu-latest
             rid: linux-musl-x64
@@ -34,34 +51,38 @@ jobs:
               volumes:
                 - /tmp/node20:/__e/node20
                 - /tmp/node24:/__e/node24
-          - os: macos-15 # Pin macos to get the version of Xcode that we need: https://github.com/actions/runner-images/issues/10703
+          - os: xcode-27 # Pin macos to get the version of Xcode that we need: https://github.com/actions/runner-images/issues/10703
             rid: macos # universal (osx-arm64 + osx-x64)
-          - os: windows-latest
+          - os: windows-2025-vs2026
             rid: win-x64
-          - os: windows-11-arm
+          - os: windows-11-vs2026-arm
             rid: win-arm64
 
     steps:
       - name: Initialize Alpine Linux
         if: ${{ contains(matrix.container.image, 'alpine') }}
+        # Enable JavaScript Actions in Alpine containers on Arm64 runners
+        # See https://github.com/getsentry/sentry-dotnet/pull/5455
         run: |
-          curl -sSL https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/alpine/setup-node.sh | sudo bash /dev/stdin
+          if [ "$(uname -m)" != "x86_64" ]; then
+            for node in /__e/node*; do
+              sudo mkdir -p "$node/bin"
+              sudo ln -s /usr/bin/node "$node/bin/node"
+              sudo ln -s /usr/bin/npm "$node/bin/npm"
+            done
+            sudo sed -i 's/ID=alpine/ID=unknown/' /usr/lib/os-release
+          fi
 
       - name: Checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - run: git submodule update --init modules/sentry-native
 
-      # zstd is needed for cross OS actions/cache but missing from windows-11-arm
-      # https://github.com/actions/partner-runner-images/issues/99
-      - name: Install zstd on Windows ARM64
-        uses: ./.github/actions/install-zstd
-
       - id: cache
-        uses: actions/cache@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src/Sentry/Platforms/Native/sentry-native
-          key: sentry-native-${{ matrix.rid }}-${{ hashFiles('scripts/build-sentry-native.ps1') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          key: sentry-native-${{ matrix.rid }}-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
           enableCrossOsArchive: true
 
       - run: scripts/build-sentry-native.ps1
@@ -78,10 +99,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-22.04
+          - os: ubuntu-24.04
             rid: linux-x64
             slnf: Sentry-CI-Build-Linux.slnf
-          - os: ubuntu-22.04-arm
+          - os: ubuntu-24.04-arm
             rid: linux-arm64
             slnf: Sentry-CI-Build-Linux-NoMobile.slnf
           - os: ubuntu-latest
@@ -100,28 +121,38 @@ jobs:
                 - /tmp/node20:/__e/node20
                 - /tmp/node24:/__e/node24
                 - /var/run/docker.sock:/var/run/docker.sock
-          - os: macos-15 # Pin macos to get the version of Xcode that we need: https://github.com/actions/runner-images/issues/10703
+          - os: xcode-27 # Pin macos to get the version of Xcode that we need: https://github.com/actions/runner-images/issues/10703
             rid: macos # universal (osx-arm64 + osx-x64)
             slnf: Sentry-CI-Build-macOS.slnf
-          - os: windows-latest
+          # .NET 10+ Native AOT requires VS 2026 (https://github.com/dotnet/runtime/issues/133835)
+          - os: windows-2025-vs2026
             rid: win-x64
             slnf: Sentry-CI-Build-Windows.slnf
-          - os: windows-11-arm
+          - os: windows-11-vs2026-arm
             rid: win-arm64
             slnf: Sentry-CI-Build-Windows-arm64.slnf
 
     steps:
       - name: Initialize Alpine Linux
         if: ${{ contains(matrix.container.image, 'alpine') }}
+        # Enable JavaScript Actions in Alpine containers on Arm64 runners
+        # See https://github.com/getsentry/sentry-dotnet/pull/5455
         run: |
-          curl -sSL https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/alpine/setup-node.sh | sudo bash /dev/stdin
+          if [ "$(uname -m)" != "x86_64" ]; then
+            for node in /__e/node*; do
+              sudo mkdir -p "$node/bin"
+              sudo ln -s /usr/bin/node "$node/bin/node"
+              sudo ln -s /usr/bin/npm "$node/bin/npm"
+            done
+            sudo sed -i 's/ID=alpine/ID=unknown/' /usr/lib/os-release
+          fi
 
       - name: Cancel Previous Runs
         if: github.ref_name != 'main' && !startsWith(github.ref_name, 'release/')
-        uses: styfle/cancel-workflow-action@85880fa0301c86cca9da44039ee3bb12d3bedbfa # 0.12.1
+        uses: styfle/cancel-workflow-action@d07a454dad7609a92316b57b23c9ccfd4f59af66 # 0.13.1
 
       - name: Checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           fetch-depth: 2 # default is 1 and codecov needs > 1
@@ -132,6 +163,8 @@ jobs:
 
       - name: Setup Environment
         uses: ./.github/actions/environment
+        with:
+          projects: ${{ matrix.slnf }}
 
       # We use macOS for the final publishing build so we get all the iOS/macCatalyst targets in the packages
       - name: Set Environment Variables
@@ -140,64 +173,69 @@ jobs:
 
       - name: Download sentry-native (linux-x64)
         if: ${{ (env.CI_PUBLISHING_BUILD == 'true') || (matrix.rid == 'linux-x64') }}
-        uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src/Sentry/Platforms/Native/sentry-native
-          key: sentry-native-linux-x64-${{ hashFiles('scripts/build-sentry-native.ps1') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          key: sentry-native-linux-x64-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
           fail-on-cache-miss: true
 
       - name: Download sentry-native (linux-arm64)
         if: ${{ (env.CI_PUBLISHING_BUILD == 'true') || (matrix.rid == 'linux-arm64') }}
-        uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src/Sentry/Platforms/Native/sentry-native
-          key: sentry-native-linux-arm64-${{ hashFiles('scripts/build-sentry-native.ps1') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          key: sentry-native-linux-arm64-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
           fail-on-cache-miss: true
 
       - name: Download sentry-native (linux-musl-x64)
         if: ${{ (env.CI_PUBLISHING_BUILD == 'true') || (matrix.rid == 'linux-musl-x64') }}
-        uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src/Sentry/Platforms/Native/sentry-native
-          key: sentry-native-linux-musl-x64-${{ hashFiles('scripts/build-sentry-native.ps1') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          key: sentry-native-linux-musl-x64-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
           fail-on-cache-miss: true
 
       - name: Download sentry-native (linux-musl-arm64)
         if: ${{ (env.CI_PUBLISHING_BUILD == 'true') || (matrix.rid == 'linux-musl-arm64') }}
-        uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src/Sentry/Platforms/Native/sentry-native
-          key: sentry-native-linux-musl-arm64-${{ hashFiles('scripts/build-sentry-native.ps1') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          key: sentry-native-linux-musl-arm64-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
           fail-on-cache-miss: true
 
       - name: Download sentry-native (macos)
         if: ${{ (env.CI_PUBLISHING_BUILD == 'true') || (matrix.rid == 'macos') }}
-        uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src/Sentry/Platforms/Native/sentry-native
-          key: sentry-native-macos-${{ hashFiles('scripts/build-sentry-native.ps1') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          key: sentry-native-macos-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
           fail-on-cache-miss: true
 
       - name: Download sentry-native (win-x64)
         if: ${{ (env.CI_PUBLISHING_BUILD == 'true') || (matrix.rid == 'win-x64') }}
-        uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src/Sentry/Platforms/Native/sentry-native
-          key: sentry-native-win-x64-${{ hashFiles('scripts/build-sentry-native.ps1') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          key: sentry-native-win-x64-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
           fail-on-cache-miss: true
           enableCrossOsArchive: true
 
       - name: Download sentry-native (win-arm64)
         if: ${{ (env.CI_PUBLISHING_BUILD == 'true') || (matrix.rid == 'win-arm64') }}
-        uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src/Sentry/Platforms/Native/sentry-native
-          key: sentry-native-win-arm64-${{ hashFiles('scripts/build-sentry-native.ps1') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          key: sentry-native-win-arm64-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
           fail-on-cache-miss: true
           enableCrossOsArchive: true
 
+      - name: Restore Cocoa SDK
+        id: cocoa
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/restore-cocoa-sdk
+
       - name: Build Native Dependencies
-        if: ${{ !matrix.container }}
+        if: ${{ !matrix.container && !env.NO_MOBILE }}
         uses: ./.github/actions/buildnative
 
       - name: Restore .NET Dependencies
@@ -205,16 +243,22 @@ jobs:
 
       - name: Build
         id: build
-        run: dotnet build ${{ matrix.slnf }} -c Release --no-restore --nologo -v:minimal -flp:logfile=build.log -p:CopyLocalLockFileAssemblies=true -bl:build.binlog
+        run: dotnet build ${{ matrix.slnf }} -c Release --no-restore --nologo -v:minimal -p:CopyLocalLockFileAssemblies=true -bl:build.binlog
+
+      # Only a completed Cocoa build writes the stamp, so a failed one is never cached.
+      - name: Save Cocoa SDK
+        if: ${{ !cancelled() && steps.cocoa.outputs.key != '' && steps.cocoa.outputs.cache-hit != 'true' && hashFiles('modules/sentry-cocoa/Carthage/.built-from-sha') != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: modules/sentry-cocoa/Carthage
+          key: ${{ steps.cocoa.outputs.key }}
 
       - name: Upload build logs
         if: ${{ always() }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.rid }}-build-logs
-          path: |
-            build.log
-            build.binlog
+          path: build.binlog
           if-no-files-found: ignore
 
       - name: Free disk space before tests
@@ -232,17 +276,22 @@ jobs:
           echo "Disk usage after cleanup:"
           df -h
 
+      # VSTest's new artifacts-directory check fails on ubuntu-24.04-arm (https://github.com/microsoft/vstest/issues/16652)
+      - name: Skip VSTest's artifacts-directory check
+        if: matrix.rid == 'linux-arm64'
+        run: echo "VSTEST_DISABLE_ARTIFACTS_DIRECTORY_VERIFICATION=1" >> "$GITHUB_ENV"
+
       - name: Test
-        run: dotnet test ${{ matrix.slnf }} -c Release --no-build --nologo -l GitHubActions -l "trx;LogFilePrefix=testresults_${{ runner.os }}" --collect "XPlat Code Coverage"
+        run: dotnet test ${{ matrix.slnf }} -c Release --no-build --nologo -l GitHubActions -l "trx;LogFilePrefix=testresults_${{ runner.os }}" --collect "XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.ExcludeByAttribute=GeneratedCodeAttribute
 
       - name: Upload code coverage
-        uses: codecov/codecov-action@671740ac38dd9b0130fbe1cec585b89eea48d3de # v5.5.2
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Upload build and test outputs
         if: failure()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.rid }}-verify-test-results
           path: "**/*.received.*"
@@ -252,7 +301,7 @@ jobs:
 
       - name: Archive NuGet Packages
         if: env.CI_PUBLISHING_BUILD == 'true'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ github.sha }}
           if-no-files-found: error
@@ -262,7 +311,7 @@ jobs:
 
       - name: Sparse checkout
         if: env.CI_PUBLISHING_BUILD == 'true'
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # We only check out what is absolutely necessary to reduce a chance of local files impacting
           # integration tests (nuget.config etc.)... But we need the root Directory.Build.props calculate
@@ -274,127 +323,203 @@ jobs:
 
       - name: Fetch NuGet Packages
         if: env.CI_PUBLISHING_BUILD == 'true'
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ github.sha }}
           path: src
 
+      # ContainerBaseImage comes from the workflow-level env block at the top of this file.
       - name: Integration test
-#       # Note that when upgrading .NET versions, linux-musl may need special handling... see comments below
-#        if: ${{ (matrix.rid != 'linux-musl-x64') && (matrix.rid != 'linux-musl-arm64') }}
-        # TODO: Re-enable once we have resolved https://github.com/getsentry/sentry-dotnet/issues/4788
-        if: ${{ (matrix.rid != 'linux-musl-x64') }}
-        uses: getsentry/github-workflows/sentry-cli/integration-test@a5e409bd5bad4c295201cdcfe862b17c50b29ab7 # v2.14.1
+        if: matrix.rid == 'linux-arm64' || matrix.rid == 'macos'
+        uses: getsentry/github-workflows/sentry-cli/integration-test@36529d71129a14967bea1fb81bcaf2a5943cf877 # 3.5.0
+        # The MAUI cases run in the integration-test job, against packages built there. On release branches they run
+        # here too, so the packages craft publishes are the ones tested.
+        env:
+          SKIP_MAUI_TESTS: ${{ runner.os == 'macOS' && !startsWith(github.ref_name, 'release/') }}
+          ContainerBaseImage: ${{ env.CONTAINER_BASE_IMAGE_GLIBC }}
         with:
           path: integration-test
 
-#      # For the linux-musl runtimes we have to pin the ContainerBaseImage for preview or RC builds, since
-#      # these don't conform to the normal naming conventions and don't get resolved automatically. We do
-#      # by passing it as parameter to aot.Tests.ps1 via an environment variable
-#      - name: Integration test (musl)
-#        if: ${{ (matrix.rid == 'linux-musl-x64') || (matrix.rid == 'linux-musl-arm64') }}
-#        uses: getsentry/github-workflows/sentry-cli/integration-test@v2
-#        env:
-#          ContainerBaseImage: 'mcr.microsoft.com/dotnet/nightly/runtime-deps:10.0-preview-alpine3.22'
-#        with:
-#          path: integration-test
+      - name: Integration test (musl)
+        if: matrix.rid == 'linux-musl-x64' || matrix.rid == 'linux-musl-arm64'
+        uses: getsentry/github-workflows/sentry-cli/integration-test@36529d71129a14967bea1fb81bcaf2a5943cf877 # 3.5.0
+        env:
+          ContainerBaseImage: ${{ env.CONTAINER_BASE_IMAGE_MUSL }}
+        with:
+          path: integration-test
 
-  ms-build:
+      # Sentry turns SentryNative off on runtimes that have no native SDK. aot.Tests.ps1 checks that against this
+      # leg's own packages: linux-arm on the linux-arm64 runner, and win-x86 on the win-x64 runner.
+      - name: Install Linux ARM 32-bit dependencies
+        if: matrix.rid == 'linux-arm64'
+        run: |
+          sudo dpkg --add-architecture armhf
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabihf libc6:armhf
+
+      # Some arm64 hosts can't run 32-bit ARM binaries ("Exec format error"), so QEMU runs them on every host. Its
+      # binfmt_misc handler takes precedence over the kernel's own loader, so it does even where the host could.
+      - name: Set up QEMU for 32-bit ARM
+        if: matrix.rid == 'linux-arm64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          # The action runs this image privileged, so it's pinned like the action
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm
+
+      - name: Check that QEMU handles 32-bit ARM binaries
+        if: matrix.rid == 'linux-arm64'
+        run: grep -q '^enabled' /proc/sys/fs/binfmt_misc/qemu-arm
+
+      - name: Test AOT on an unsupported runtime
+        if: matrix.rid == 'linux-arm64' || matrix.rid == 'win-x64'
+        uses: getsentry/github-workflows/sentry-cli/integration-test@36529d71129a14967bea1fb81bcaf2a5943cf877 # 3.5.0
+        env:
+          RuntimeIdentifier: ${{ matrix.rid == 'linux-arm64' && 'linux-arm' || 'win-x86' }}
+          # The glibc tag covers linux/arm/v7; win-x86 skips the Container test.
+          ContainerBaseImage: ${{ env.CONTAINER_BASE_IMAGE_GLIBC }}
+        with:
+          path: integration-test/aot.Tests.ps1
+
+  # These run integration tests next to a build leg, against packages built here from only the projects the tests
+  # use, which the Sentry-CI-IntegrationTest filters list. CI_PUBLISHING_BUILD only adds the other platforms' native
+  # libraries and sentry-cli binaries, which these tests don't use.
+  # - macos: the MAUI cases build three Release apps, which takes 8-10 minutes. On release branches the macOS leg
+  #   runs them too, against the packages it publishes.
+  # - linux-x64, win-x64 and win-arm64: every integration test runs here, in parallel with the leg.
+  integration-test:
     needs: build-sentry-native
-    name: MSBuild
-    runs-on: windows-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
-        with:
-          submodules: recursive
-
-      - name: Download sentry-native (win-x64)
-        uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
-        with:
-          path: src/Sentry/Platforms/Native/sentry-native
-          key: sentry-native-win-x64-${{ hashFiles('scripts/build-sentry-native.ps1') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
-          fail-on-cache-miss: true
-          enableCrossOsArchive: true
-
-      - name: Setup Environment
-        uses: ./.github/actions/environment
-
-      - name: Build Native Dependencies
-        uses: ./.github/actions/buildnative
-
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
-
-      - name: Run MSBuild
-        id: msbuild
-        run: msbuild Sentry-CI-Build-Windows.slnf -t:Restore,Build,Pack -p:Configuration=Release --nologo -v:minimal -flp:logfile=msbuild.log -p:CopyLocalLockFileAssemblies=true -bl:msbuild.binlog
-
-      - name: Test MSBuild
-        uses: getsentry/github-workflows/sentry-cli/integration-test@a5e409bd5bad4c295201cdcfe862b17c50b29ab7 # v2.14.1
-        with:
-          path: integration-test/msbuild.Tests.ps1
-
-      - name: Upload logs
-        if: ${{ always() }}
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: ${{ runner.os }}-msbuild-logs
-          path: |
-            msbuild.log
-            msbuild.binlog
-          if-no-files-found: ignore
-
-  # Unsupported Native AOT runtimes should have SentryNative auto-disabled
-  # to avoid native library loading errors on startup.
-  unsupported-aot:
-    needs: build-sentry
-    name: Unsupported AOT (${{ matrix.rid }})
+    name: Integration test (${{ matrix.rid }})
     runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04-arm
-            rid: linux-arm
-          - os: windows-latest
-            rid: win-x86
+          - os: xcode-27
+            rid: macos
+            slnf: Sentry-CI-IntegrationTest-macOS.slnf
+            tests: integration-test/cli-maui.Tests.ps1
+          - os: ubuntu-24.04
+            rid: linux-x64
+            slnf: Sentry-CI-IntegrationTest.slnf
+            tests: integration-test
+          - os: windows-2025-vs2026
+            rid: win-x64
+            slnf: Sentry-CI-IntegrationTest.slnf
+            tests: integration-test
+          - os: windows-11-vs2026-arm
+            rid: win-arm64
+            slnf: Sentry-CI-IntegrationTest.slnf
+            tests: integration-test
 
     steps:
       - name: Checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 
+      - name: Remove unused applications
+        uses: ./.github/actions/freediskspace
+
       - name: Setup Environment
         uses: ./.github/actions/environment
+        with:
+          projects: ${{ matrix.slnf }}
+
+      - name: Download sentry-native (${{ matrix.rid }})
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/Sentry/Platforms/Native/sentry-native
+          key: sentry-native-${{ matrix.rid }}-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+
+      - name: Restore Cocoa SDK
+        id: cocoa
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/restore-cocoa-sdk
 
       - name: Build Native Dependencies
         uses: ./.github/actions/buildnative
 
-      - name: Fetch NuGet Packages
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: ${{ github.sha }}
-          path: src
+      - name: Build
+        run: dotnet build ${{ matrix.slnf }} -c Release --nologo -v:minimal
 
-      - name: Test AOT
-        uses: getsentry/github-workflows/sentry-cli/integration-test@a5e409bd5bad4c295201cdcfe862b17c50b29ab7 # v2.14.1
+      # Like the build legs, pack the build outputs. Packing Sentry.Maui while building it on macOS fails with NU5026,
+      # looking for the Windows target's .pri file, which isn't generated on macOS.
+      - name: Create NuGet Packages
+        run: dotnet pack ${{ matrix.slnf }} -c Release --no-build --nologo
+
+      - name: Integration test
+        uses: getsentry/github-workflows/sentry-cli/integration-test@36529d71129a14967bea1fb81bcaf2a5943cf877 # 3.5.0
         env:
-          RuntimeIdentifier: ${{ matrix.rid }}
+          ContainerBaseImage: ${{ env.CONTAINER_BASE_IMAGE_GLIBC }}
         with:
-          path: integration-test/aot.Tests.ps1
+          path: ${{ matrix.tests }}
+
+  ms-build:
+    needs: build-sentry-native
+    name: MSBuild
+    runs-on: windows-2025-vs2026
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Download sentry-native (win-x64)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/Sentry/Platforms/Native/sentry-native
+          key: sentry-native-win-x64-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+
+      - name: Setup Environment
+        uses: ./.github/actions/environment
+        with:
+          projects: Sentry-CI-Build-Windows.slnf samples/Sentry.Samples.Maui/Sentry.Samples.Maui.csproj
+
+      - name: Build Native Dependencies
+        uses: ./.github/actions/buildnative
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
+
+      - name: Run MSBuild
+        id: msbuild
+        run: msbuild Sentry-CI-Build-Windows.slnf -restore -t:Build,Pack -p:Configuration=Release -m -nr:false --nologo -v:minimal -p:CopyLocalLockFileAssemblies=true -bl:msbuild.binlog
+
+      # The app samples build in their own job, with the .NET CLI, so the MAUI sample's Android and Windows targets
+      # get an MSBuild build here
+      - name: Build the MAUI sample
+        run: msbuild samples/Sentry.Samples.Maui/Sentry.Samples.Maui.csproj -restore -t:Build -p:Configuration=Release -m -nr:false --nologo -v:minimal -p:CopyLocalLockFileAssemblies=true -bl:msbuild-maui.binlog
+
+      - name: Test MSBuild
+        uses: getsentry/github-workflows/sentry-cli/integration-test@36529d71129a14967bea1fb81bcaf2a5943cf877 # 3.5.0
+        with:
+          path: integration-test/msbuild.Tests.ps1
+
+      - name: Upload logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ runner.os }}-msbuild-logs
+          path: |
+            msbuild.binlog
+            msbuild-maui.binlog
+          if-no-files-found: ignore
 
   trim-analysis:
     needs: build-sentry-native
     name: Trim analysis
-    runs-on: macos-15
+    runs-on: xcode-27
 
     steps:
       - name: Checkout
-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           fetch-depth: 2 # default is 1 and codecov needs > 1
@@ -404,14 +529,20 @@ jobs:
         run: echo "CI_PUBLISHING_BUILD=true" >> $GITHUB_ENV
 
       - name: Download sentry-native (macos)
-        uses: actions/cache/restore@9255dc7a253b0ccc959486e2bca901246202afeb # v5.0.1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: src/Sentry/Platforms/Native/sentry-native
-          key: sentry-native-macos-${{ hashFiles('scripts/build-sentry-native.ps1') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          key: sentry-native-macos-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
           fail-on-cache-miss: true
 
       - name: Setup Environment
         uses: ./.github/actions/environment
+        with:
+          projects: test/Sentry.TrimTest/Sentry.TrimTest.csproj test/Sentry.MauiTrimTest/Sentry.MauiTrimTest.csproj
+
+      - name: Restore Cocoa SDK
+        id: cocoa
+        uses: ./.github/actions/restore-cocoa-sdk
 
       - name: Build Native Dependencies
         uses: ./.github/actions/buildnative
@@ -419,21 +550,95 @@ jobs:
       - name: Publish Test app (macOS)
         run: dotnet publish test/Sentry.TrimTest/Sentry.TrimTest.csproj -c Release -r osx-arm64 -p:NO_MOBILE=true
 
-      - name: Publish Test app (Android)
-        run: dotnet publish test/Sentry.MauiTrimTest/Sentry.MauiTrimTest.csproj -c Release -f net9.0-android35.0 -r android-arm64
+      - name: Publish Test app (Android, previous TFM)
+        run: dotnet publish test/Sentry.MauiTrimTest/Sentry.MauiTrimTest.csproj -c Release -f "$(dotnet msbuild Directory.Build.props -getProperty:PreviousAndroidTfm)" -r android-arm64
 
-# We can't publish iOS applications on CI yet. We'd need a valid bundle identifier and to install the relevant
-# certificates/profiles on CI (presumably certs associated with the Sentry org).
-# See https://youtrack.jetbrains.com/issue/RIDER-17115/Could-not-find-any-available-provisioning-profiles-for-iOS
-#      - name: Publish Test app (iOS)
-#        run: dotnet publish test/Sentry.MauiTrimTest/Sentry.MauiTrimTest.csproj -c Release -f net9.0-ios18.0 -r ios-arm64
+      - name: Publish Test app (Android, latest TFM)
+        run: dotnet publish test/Sentry.MauiTrimTest/Sentry.MauiTrimTest.csproj -c Release -f "$(dotnet msbuild Directory.Build.props -getProperty:LatestAndroidTfm)" -r android-arm64
+
+      - name: Publish Test app (iOS, previous TFM)
+        run: dotnet publish test/Sentry.MauiTrimTest/Sentry.MauiTrimTest.csproj -c Release -f "$(dotnet msbuild Directory.Build.props -getProperty:PreviousIosTfm)" -r ios-arm64
+
+      - name: Publish Test app (iOS, latest TFM)
+        run: dotnet publish test/Sentry.MauiTrimTest/Sentry.MauiTrimTest.csproj -c Release -f "$(dotnet msbuild Directory.Build.props -getProperty:LatestIosTfm)" -r ios-arm64
+
+      # Starts from a clean app build, so it can't reuse the partially trimmed output of the step above
+      - name: Publish Test app (iOS, latest TFM, full trimming)
+        run: |
+          tfm=$(dotnet msbuild Directory.Build.props -getProperty:LatestIosTfm)
+          rm -rf "test/Sentry.MauiTrimTest/obj/Release/$tfm" "test/Sentry.MauiTrimTest/bin/Release/$tfm"
+          dotnet publish test/Sentry.MauiTrimTest/Sentry.MauiTrimTest.csproj -c Release -f "$tfm" -r ios-arm64 -p:MtouchLink=Full
+
+  # Nothing consumes the app samples, but their Release builds trim and AOT-compile each app, which made them the
+  # last minutes of the Build step in the .NET legs. Here they build next to the legs instead of inside them.
+  build-samples:
+    needs: build-sentry-native
+    name: Samples (${{ matrix.rid }})
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: xcode-27
+            rid: macos
+            samples: Sentry-CI-Build-Samples-macOS.slnf
+          # The MAUI sample's Windows target, which the MSBuild job also builds with msbuild.exe
+          - os: windows-2025-vs2026
+            rid: win-x64
+            samples: samples/Sentry.Samples.Maui/Sentry.Samples.Maui.csproj
+          # The Android and MAUI samples' Android targets on a Linux host, as the linux-x64 leg built them
+          - os: ubuntu-24.04
+            rid: linux-x64
+            samples: Sentry-CI-Build-Samples-Linux.slnf
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Setup Environment
+        uses: ./.github/actions/environment
+        with:
+          projects: ${{ matrix.samples }}
+
+      - name: Download sentry-native (${{ matrix.rid }})
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/Sentry/Platforms/Native/sentry-native
+          key: sentry-native-${{ matrix.rid }}-${{ hashFiles('scripts/build-sentry-native.ps1', 'src/Sentry/Platforms/Native/CMakeLists.txt', 'src/Sentry/Platforms/Native/*.c') }}-${{ hashFiles('.git/modules/modules/sentry-native/HEAD') }}
+          fail-on-cache-miss: true
+          enableCrossOsArchive: true
+
+      - name: Restore Cocoa SDK
+        id: cocoa
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/restore-cocoa-sdk
+
+      - name: Build Native Dependencies
+        uses: ./.github/actions/buildnative
+
+      - name: Restore .NET Dependencies
+        run: dotnet restore ${{ matrix.samples }} --nologo
+
+      - name: Build
+        run: dotnet build ${{ matrix.samples }} -c Release --no-restore --nologo -v:minimal -bl:build.binlog
+
+      - name: Upload build logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: samples-${{ matrix.rid }}-build-logs
+          path: build.binlog
+          if-no-files-found: ignore
 
   test-solution-filters:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     if: ${{ !startsWith(github.ref_name, 'release/') }}
 
     steps:
-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
 

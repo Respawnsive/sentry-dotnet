@@ -1,5 +1,4 @@
 using Sentry.Extensibility;
-using Sentry.Internal;
 using Sentry.Protocol;
 
 namespace Sentry;
@@ -13,10 +12,8 @@ namespace Sentry;
 /// Sentry .NET SDK Docs: <see href="https://docs.sentry.io/platforms/dotnet/logs/"/>.
 /// </remarks>
 [DebuggerDisplay(@"SentryLog \{ Level = {Level}, Message = '{Message}' \}")]
-public sealed class SentryLog
+public sealed partial class SentryLog
 {
-    private readonly Dictionary<string, SentryAttribute> _attributes;
-
     [SetsRequiredMembers]
     internal SentryLog(DateTimeOffset timestamp, SentryId traceId, SentryLogLevel level, string message)
     {
@@ -25,7 +22,23 @@ public sealed class SentryLog
         Level = level;
         Message = message;
         // 7 is the number of built-in attributes, so we start with that.
-        _attributes = new Dictionary<string, SentryAttribute>(7);
+        Attributes = new SentryAttributes(7);
+        // ensure the ImmutableArray`1 is not default, so we can omit IsDefault checks before accessing other members
+        Parameters = ImmutableArray<KeyValuePair<string, object>>.Empty;
+    }
+
+    internal static SentryLog Create(IHub hub, DateTimeOffset timestamp, SentryLogLevel level, string message, string? template, ImmutableArray<KeyValuePair<string, object>> parameters)
+    {
+        hub.GetTraceIdAndSpanId(out var traceId, out var spanId);
+
+        SentryLog log = new(timestamp, traceId, level, message)
+        {
+            Template = template,
+            Parameters = parameters,
+            SpanId = spanId,
+        };
+
+        return log;
     }
 
     /// <summary>
@@ -59,12 +72,22 @@ public sealed class SentryLog
     /// <summary>
     /// The parameters to the template string.
     /// </summary>
-    public ImmutableArray<KeyValuePair<string, object>> Parameters { get; init; }
+    public ImmutableArray<KeyValuePair<string, object>> Parameters
+    {
+        get;
+        init
+        {
+            Debug.Assert(!value.IsDefault); // DEBUG-only check, because .ctor is internal and set-accessor is init-only
+            field = value;
+        }
+    }
 
     /// <summary>
     /// The span id of the span that was active when the log was collected.
     /// </summary>
     public SpanId? SpanId { get; init; }
+
+    internal SentryAttributes Attributes { get; }
 
     /// <summary>
     /// Gets the attribute value associated with the specified key.
@@ -116,81 +139,53 @@ public sealed class SentryLog
     /// </list>
     /// </remarks>
     /// <seealso href="https://develop.sentry.dev/sdk/telemetry/logs/"/>
-    public bool TryGetAttribute(string key, [NotNullWhen(true)] out object? value)
-    {
-        if (_attributes.TryGetValue(key, out var attribute) && attribute.Value is not null)
-        {
-            value = attribute.Value;
-            return true;
-        }
-
-        value = null;
-        return false;
-    }
-
-    internal bool TryGetAttribute(string key, [NotNullWhen(true)] out string? value)
-    {
-        if (_attributes.TryGetValue(key, out var attribute) && attribute.Type == "string" && attribute.Value is not null)
-        {
-            value = (string)attribute.Value;
-            return true;
-        }
-
-        value = null;
-        return false;
-    }
+    public bool TryGetAttribute(string key, [NotNullWhen(true)] out object? value) =>
+        Attributes.TryGetAttribute(key, out value);
 
     /// <summary>
     /// Set a key-value pair of data attached to the log.
     /// </summary>
-    public void SetAttribute(string key, object value)
-    {
-        _attributes[key] = new SentryAttribute(value);
-    }
+    public void SetAttribute(string key, object value) => Attributes.SetAttribute(key, value);
 
-    internal void SetAttribute(string key, string value)
+    internal void SetDefaultAttributes(SentryOptions options, Scope? scope, SdkVersion? sdk = null)
     {
-        _attributes[key] = new SentryAttribute(value, "string");
-    }
+        // Core Attributes
+        Attributes.SetDefaultAttributes(options, scope, sdk);
 
-    internal void SetAttribute(string key, char value)
-    {
-        _attributes[key] = new SentryAttribute(value.ToString(), "string");
-    }
-
-    internal void SetAttribute(string key, int value)
-    {
-        _attributes[key] = new SentryAttribute(value, "integer");
-    }
-
-    internal void SetDefaultAttributes(SentryOptions options, SdkVersion sdk)
-    {
-        var environment = options.SettingLocator.GetEnvironment();
-        SetAttribute("sentry.environment", environment);
-
-        var release = options.SettingLocator.GetRelease();
-        if (release is not null)
+        // Server Attributes
+        if (!string.IsNullOrEmpty(options.ServerName))
         {
-            SetAttribute("sentry.release", release);
+            SetAttribute("server.address", options.ServerName!);
+        }
+        else if (options.SendDefaultPii)
+        {
+            SetAttribute("server.address", Environment.MachineName);
         }
 
-        if (sdk.Name is { } name)
+        // User Attributes
+        if (scope?.User is { } user)
         {
-            SetAttribute("sentry.sdk.name", name);
-        }
-        if (sdk.Version is { } version)
-        {
-            SetAttribute("sentry.sdk.version", version);
+            if (user.Id is { } userId)
+            {
+                SetAttribute("user.id", userId);
+            }
+            if (user.Username is { } username)
+            {
+                SetAttribute("user.name", username);
+            }
+            if (user.Email is { } email)
+            {
+                SetAttribute("user.email", email);
+            }
         }
     }
 
-    internal void SetOrigin(string origin)
-    {
-        SetAttribute("sentry.origin", origin);
-    }
+    internal void SetOrigin(string origin) => Attributes.SetAttribute("sentry.origin", origin);
 
     internal void WriteTo(Utf8JsonWriter writer, IDiagnosticLogger? logger)
     {
+        Debug.Assert(!Parameters.IsDefault);
+
         writer.WriteStartObject();
 
 #if NET9_0_OR_GREATER
@@ -223,20 +218,17 @@ public sealed class SentryLog
 
         // the SDK MUST NOT attach a sentry.message.template attribute if there are no parameters
         // https://develop.sentry.dev/sdk/telemetry/logs/#default-attributes
-        if (Template is not null && !Parameters.IsDefaultOrEmpty)
+        if (Template is not null && !Parameters.IsEmpty)
         {
             SentryAttributeSerializer.WriteStringAttribute(writer, "sentry.message.template", Template);
         }
 
-        if (!Parameters.IsDefault)
+        foreach (var parameter in Parameters)
         {
-            foreach (var parameter in Parameters)
-            {
-                SentryAttributeSerializer.WriteAttribute(writer, $"sentry.message.parameter.{parameter.Key}", parameter.Value, logger);
-            }
+            SentryAttributeSerializer.WriteAttribute(writer, $"sentry.message.parameter.{parameter.Key}", parameter.Value, logger);
         }
 
-        foreach (var attribute in _attributes)
+        foreach (var attribute in Attributes)
         {
             SentryAttributeSerializer.WriteAttribute(writer, attribute.Key, attribute.Value, logger);
         }
@@ -244,30 +236,5 @@ public sealed class SentryLog
         writer.WriteEndObject(); // attributes
 
         writer.WriteEndObject();
-    }
-
-    internal static void GetTraceIdAndSpanId(IHub hub, out SentryId traceId, out SpanId? spanId)
-    {
-        var activeSpan = hub.GetSpan();
-        if (activeSpan is not null)
-        {
-            traceId = activeSpan.TraceId;
-            spanId = activeSpan.SpanId;
-            return;
-        }
-
-        // set "span_id" to the ID of the Span that was active when the Log was collected
-        // do not set "span_id" if there was no active Span
-        spanId = null;
-
-        var scope = hub.GetScope();
-        if (scope is not null)
-        {
-            traceId = scope.PropagationContext.TraceId;
-            return;
-        }
-
-        Debug.Assert(hub is not Hub, "In case of a 'full' Hub, there is always a Scope. Otherwise (disabled) there is no Scope, but this branch should be unreachable.");
-        traceId = SentryId.Empty;
     }
 }

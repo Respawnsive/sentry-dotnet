@@ -1,7 +1,9 @@
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Sentry.Ben.BlockingDetector;
 
 #if NETCOREAPP3_1_OR_GREATER
 using IHostingEnvironment = Microsoft.AspNetCore.Hosting.IWebHostEnvironment;
@@ -27,6 +29,7 @@ public class SentryMiddlewareTests
         public IEnumerable<ISentryTransactionProcessor> TransactionProcessors { get; set; } = Substitute.For<IEnumerable<ISentryTransactionProcessor>>();
         public IFeatureCollection FeatureCollection { get; set; } = Substitute.For<IFeatureCollection>();
         public Scope Scope { get; set; }
+        public IServiceProvider ServiceProvider { get; }
 
         public Fixture()
         {
@@ -40,6 +43,15 @@ public class SentryMiddlewareTests
             _ = Hub.IsEnabled.Returns(true);
             _ = Hub.StartTransaction("", "").ReturnsForAnyArgs(new TransactionTracer(Hub, "test", "test"));
             _ = HttpContext.Features.Returns(FeatureCollection);
+
+            // Mirrors the singleton registrations in SentryWebHostBuilderExtensions so the
+            // (transient) middleware can resolve the shared blocking monitor/listener.
+            ServiceProvider = new ServiceCollection()
+                .AddSingleton(HubAccessor)
+                .AddSingleton<SentryOptions>(Options)
+                .AddSingleton<IBlockingMonitor, BlockingMonitor>()
+                .AddSingleton<TaskBlockingListener>()
+                .BuildServiceProvider();
         }
 
         public SentryMiddleware GetSut()
@@ -50,10 +62,33 @@ public class SentryMiddlewareTests
                 Logger,
                 EventExceptionProcessors,
                 EventProcessors,
-                TransactionProcessors);
+                TransactionProcessors,
+                ServiceProvider);
     }
 
     private readonly Fixture _fixture = new();
+
+    [Fact]
+    public void Constructor_CaptureBlockingCalls_SharesSingleListenerAcrossInstances()
+    {
+        _fixture.Options.CaptureBlockingCalls = true;
+
+        // The middleware is registered as transient, so DI creates a new instance per request.
+        // Simulate two requests: distinct instances must share the one process-wide monitor and
+        // listener rather than each allocating (and leaking) their own EventListener. See #5378.
+        var first = _fixture.GetSut();
+        var second = _fixture.GetSut();
+
+        Assert.NotSame(first, second);
+        Assert.NotNull(first.Listener);
+        Assert.NotNull(first.Monitor);
+        Assert.Same(first.Listener, second.Listener);
+        Assert.Same(first.Monitor, second.Monitor);
+
+        // Dispose the shared listener so it doesn't remain registered as a global EventListener
+        // (and keep TplEventSource enabled) for the rest of the test run.
+        (_fixture.ServiceProvider as IDisposable)?.Dispose();
+    }
 
     [Fact]
     public async Task InvokeAsync_DisabledSdk_InvokesNextHandlers()
@@ -433,21 +468,36 @@ public class SentryMiddlewareTests
     }
 
     [Fact]
+    public async Task InvokeAsync_DataCollectionExcludesIncomingRequest_CanNotSeekStream()
+    {
+        _fixture.Options.MaxRequestBodySize = RequestSize.Always;
+        _fixture.Options.ConfigureDataCollection(dataCollection => dataCollection.HttpBodies = HttpBodyTypes.OutgoingRequest);
+        var sut = _fixture.GetSut();
+        var request = Substitute.For<HttpRequest>();
+        var stream = Substitute.For<Stream>();
+        _ = request.Body.Returns(stream);
+        _ = _fixture.HttpContext.Request.Returns(request);
+        _ = request.HttpContext.Returns(_fixture.HttpContext);
+
+        await sut.InvokeAsync(_fixture.HttpContext, _fixture.RequestDelegate);
+
+        request.DidNotReceive().Body = Arg.Any<Stream>();
+    }
+
+    [Fact]
     public void NameAndVersion_Name_NotNull() => Assert.NotNull(SentryMiddleware.NameAndVersion.Name);
 
     [Fact]
     public void NameAndVersion_Version_NotNull() => Assert.NotNull(SentryMiddleware.NameAndVersion.Version);
 
     [Fact]
-    public void PopulateScope_Sdk_ContainNameAndVersion()
+    public void Options_Sdk_ContainNameVersionAndPackage()
     {
-        var scope = new Scope();
+        var options = new SentryAspNetCoreOptions();
 
-        var sut = _fixture.GetSut();
-        sut.PopulateScope(_fixture.HttpContext, scope);
-
-        Assert.Equal(Constants.SdkName, scope.Sdk.Name);
-        Assert.Equal(SentryMiddleware.NameAndVersion.Version, scope.Sdk.Version);
+        Assert.Equal(Constants.SdkName, options.ScopeDefaults.Sdk.Name);
+        Assert.Equal(SentryMiddleware.NameAndVersion.Version, options.ScopeDefaults.Sdk.Version);
+        Assert.Contains(options.ScopeDefaults.Sdk.Packages, p => p.Name == "nuget:" + SentryMiddleware.NameAndVersion.Name);
     }
 
     [Fact]

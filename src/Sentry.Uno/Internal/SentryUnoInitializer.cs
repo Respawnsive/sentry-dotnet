@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using Sentry.Extensibility;
 
 namespace Sentry.Uno.Internal;
 
@@ -19,6 +20,7 @@ internal sealed class SentryUnoInitializer : IHostedService
     {
         var options = _services.GetRequiredService<IOptions<SentryUnoOptions>>().Value;
         var disposable = SentrySdk.Init(options);
+        options.ApplyConfigureScopeCallbacks(HubAdapter.Instance);
         _disposer.Register(disposable);
 
 #if !PLATFORM_NEUTRAL

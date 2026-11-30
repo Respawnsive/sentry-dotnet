@@ -1,5 +1,8 @@
+using Sentry.AspNet.Internal;
 using Sentry.Extensibility;
 using Sentry.Internal;
+using Sentry.Internal.DataCollection;
+using Sentry.Internal.OpenTelemetry;
 using Sentry.Protocol;
 
 namespace Sentry.AspNet;
@@ -119,12 +122,18 @@ public static class HttpContextExtensions
         var transaction = SentrySdk.StartTransaction(transactionContext, customSamplingContext, dynamicSamplingContext);
         transaction.Contexts.Trace.Origin = AspNetOrigin;
 
-        SentrySdk.ConfigureScope(scope => scope.Transaction = transaction);
+        SentrySdk.ConfigureScope(static (scope, transaction) => scope.Transaction = transaction, transaction);
         httpContext.Items[HttpContextTransactionItemName] = transaction;
 
-        if (options?.SendDefaultPii is true)
+        if (options?.DataCollectionResolver.Cookies is { Mode: not KeyValueCollectionMode.Off } cookieBehavior &&
+            transaction.IsSampled is true)
         {
-            transaction.Request.Cookies = string.Join("; ", httpContext.Request.Cookies.AllKeys.Select(x => $"{x}={httpContext.Request.Cookies[x]?.Value}"));
+            var cookies = httpContext.Request.GetFilteredCookies(cookieBehavior);
+            transaction.Request.Cookies = CookieFilter.ToEventCookies(cookies);
+            if (cookies.Length > 0)
+            {
+                transaction.SetData(CookieFilter.RequestCookieAttribute, cookies);
+            }
         }
 
         return transaction;
@@ -145,7 +154,8 @@ public static class HttpContextExtensions
             return;
         }
 
-        var status = SpanStatusConverter.FromHttpStatusCode(httpContext.Response.StatusCode);
-        transaction.Finish(status);
+        var statusCode = httpContext.Response.StatusCode;
+        transaction.SetData(OtelSemanticConventions.AttributeHttpResponseStatusCode, statusCode);
+        transaction.Finish(SpanStatusConverter.FromHttpStatusCode(statusCode));
     }
 }

@@ -347,6 +347,64 @@ public class SentrySdkTests : IDisposable
 #endif
 
     [Fact]
+    public async Task Init_WithOversizedCorruptCacheFile_DiscardsItAndStarts()
+    {
+        // Arrange
+        using var cacheDirectory = new TempDirectory();
+
+        var cachePath = new SentryOptions { Dsn = ValidDsn, CacheDirectoryPath = cacheDirectory.Path }
+            .TryGetProcessSpecificCacheDirectoryPath();
+        Directory.CreateDirectory(cachePath!);
+
+        // A crash mid-write leaves a file with no header and no newline anywhere in it
+        var file = Path.Combine(cachePath!, "poison.envelope");
+        File.WriteAllBytes(file, new byte[2 * Envelope.MaxHeaderLineLength]);
+
+        // Act
+        await RunSdk();
+
+        // Assert
+        File.Exists(file).Should().BeFalse();
+
+        var entries = ((TestOutputDiagnosticLogger)_logger).Entries;
+        entries.Should().Contain(x =>
+            x.Message.Contains("discarding cached envelope") && x.Message.Contains("(truncated)"));
+
+        // The next launch is where the file used to come back out of __processing
+        await RunSdk();
+
+        Directory.GetFiles(cacheDirectory.Path, "*.envelope", SearchOption.AllDirectories)
+            .Should().BeEmpty();
+
+        async Task RunSdk()
+        {
+            SentryOptions options = null;
+            try
+            {
+                using var _ = SentrySdk.Init(o =>
+                {
+                    o.DisableAppDomainProcessExitFlush();
+
+                    o.Dsn = ValidDsn;
+                    o.Debug = true;
+                    o.DiagnosticLogger = _logger;
+                    o.CacheDirectoryPath = cacheDirectory.Path;
+                    o.InitCacheFlushTimeout = TimeSpan.FromSeconds(30);
+                    o.Transport = Substitute.For<ITransport>();
+                    o.AutoSessionTracking = false;
+                    o.InitNativeSdks = false;
+                    options = o;
+                });
+            }
+            finally
+            {
+                var cachingTransport = (CachingTransport)options!.Transport;
+                await cachingTransport!.StopWorkerAsync();
+            }
+        }
+    }
+
+    [Fact]
     public void Disposable_MultipleCalls_NoOp()
     {
         var disposable = SentrySdk.Init(o =>
@@ -673,6 +731,210 @@ public class SentrySdkTests : IDisposable
     }
 
     [Fact]
+    public void CaptureException_NoHandledArgument_NeverThrown_DefaultsToHandled()
+    {
+        SentryEvent captured = null;
+        using var _ = SentrySdk.Init(o =>
+        {
+            o.Dsn = ValidDsn;
+            o.AutoSessionTracking = false;
+            o.BackgroundWorker = Substitute.For<IBackgroundWorker>();
+            o.InitNativeSdks = false;
+            o.SetBeforeSend(e =>
+            {
+                captured = e;
+                return e;
+            });
+        });
+
+        SentrySdk.CaptureException(new Exception("test"));
+
+        // The plain overload writes no flag; MainExceptionProcessor infers handled for a never-thrown exception.
+        Assert.NotNull(captured);
+        Assert.True(Assert.Single(captured.SentryExceptions!).Mechanism!.Handled);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CaptureException_ExplicitHandled_SetsMechanismHandledOnEvent(bool handled)
+    {
+        SentryEvent captured = null;
+        using var _ = SentrySdk.Init(o =>
+        {
+            o.Dsn = ValidDsn;
+            o.AutoSessionTracking = false;
+            o.BackgroundWorker = Substitute.For<IBackgroundWorker>();
+            o.InitNativeSdks = false;
+            o.SetBeforeSend(e =>
+            {
+                captured = e;
+                return e;
+            });
+        });
+
+        SentrySdk.CaptureException(new Exception("test"), handled);
+
+        Assert.NotNull(captured);
+        Assert.Equal(handled, Assert.Single(captured.SentryExceptions!).Mechanism!.Handled);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CaptureException_WithConfiguredScope_ExplicitHandled_SetsMechanismHandledOnEvent(bool handled)
+    {
+        SentryEvent captured = null;
+        using var _ = SentrySdk.Init(o =>
+        {
+            o.Dsn = ValidDsn;
+            o.AutoSessionTracking = false;
+            o.BackgroundWorker = Substitute.For<IBackgroundWorker>();
+            o.InitNativeSdks = false;
+            o.SetBeforeSend(e =>
+            {
+                captured = e;
+                return e;
+            });
+        });
+
+        SentrySdk.CaptureException(new Exception("test"), handled, terminal: false, s => s.SetTag("scope-callback", "ran"));
+
+        Assert.NotNull(captured);
+        Assert.Equal(handled, Assert.Single(captured.SentryExceptions!).Mechanism!.Handled);
+        Assert.Equal("ran", captured.Tags["scope-callback"]);
+    }
+
+    [Fact]
+    public void CaptureException_ExplicitHandled_OverridesFlagSetBySetSentryMechanism()
+    {
+        SentryEvent captured = null;
+        using var _ = SentrySdk.Init(o =>
+        {
+            o.Dsn = ValidDsn;
+            o.AutoSessionTracking = false;
+            o.BackgroundWorker = Substitute.For<IBackgroundWorker>();
+            o.InitNativeSdks = false;
+            o.SetBeforeSend(e =>
+            {
+                captured = e;
+                return e;
+            });
+        });
+
+        var ex = new Exception("test");
+        ex.SetSentryMechanism("SomeMechanism", handled: false);
+
+        SentrySdk.CaptureException(ex, handled: true);
+
+        Assert.NotNull(captured);
+        Assert.True(Assert.Single(captured.SentryExceptions!).Mechanism!.Handled);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CaptureException_ExplicitTerminal_SetsMechanismTerminalOnEvent(bool terminal)
+    {
+        SentryEvent captured = null;
+        using var _ = SentrySdk.Init(o =>
+        {
+            o.Dsn = ValidDsn;
+            o.AutoSessionTracking = false;
+            o.BackgroundWorker = Substitute.For<IBackgroundWorker>();
+            o.InitNativeSdks = false;
+            o.SetBeforeSend(e =>
+            {
+                captured = e;
+                return e;
+            });
+        });
+
+        SentrySdk.CaptureException(new Exception("test"), handled: false, terminal: terminal);
+
+        Assert.NotNull(captured);
+        var mechanism = Assert.Single(captured.SentryExceptions!).Mechanism!;
+        Assert.False(mechanism.Handled);
+        Assert.Equal(terminal, mechanism.Terminal);
+    }
+
+    [Fact]
+    public void CaptureException_NoTerminalArgument_SetsMechanismTerminalToFalse()
+    {
+        SentryEvent captured = null;
+        using var _ = SentrySdk.Init(o =>
+        {
+            o.Dsn = ValidDsn;
+            o.AutoSessionTracking = false;
+            o.BackgroundWorker = Substitute.For<IBackgroundWorker>();
+            o.InitNativeSdks = false;
+            o.SetBeforeSend(e =>
+            {
+                captured = e;
+                return e;
+            });
+        });
+
+        SentrySdk.CaptureException(new Exception("test"), handled: false);
+
+        Assert.NotNull(captured);
+        Assert.False(Assert.Single(captured.SentryExceptions!).Mechanism!.Terminal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CaptureException_WithConfiguredScope_ExplicitTerminal_SetsMechanismTerminalOnEvent(bool terminal)
+    {
+        SentryEvent captured = null;
+        using var _ = SentrySdk.Init(o =>
+        {
+            o.Dsn = ValidDsn;
+            o.AutoSessionTracking = false;
+            o.BackgroundWorker = Substitute.For<IBackgroundWorker>();
+            o.InitNativeSdks = false;
+            o.SetBeforeSend(e =>
+            {
+                captured = e;
+                return e;
+            });
+        });
+
+        SentrySdk.CaptureException(new Exception("test"), handled: false, terminal, _ => { });
+
+        Assert.NotNull(captured);
+        Assert.Equal(terminal, Assert.Single(captured.SentryExceptions!).Mechanism!.Terminal);
+    }
+
+    [Fact]
+    public void CaptureException_HandledTrue_LeavesMechanismTerminalUnset()
+    {
+        SentryEvent captured = null;
+        using var _ = SentrySdk.Init(o =>
+        {
+            o.Dsn = ValidDsn;
+            o.AutoSessionTracking = false;
+            o.BackgroundWorker = Substitute.For<IBackgroundWorker>();
+            o.InitNativeSdks = false;
+            o.SetBeforeSend(e =>
+            {
+                captured = e;
+                return e;
+            });
+        });
+
+        var ex = new Exception("test");
+        ex.SetSentryMechanism("SomeMechanism", handled: false, terminal: true);
+
+        SentrySdk.CaptureException(ex, handled: true);
+
+        Assert.NotNull(captured);
+        var mechanism = Assert.Single(captured.SentryExceptions!).Mechanism!;
+        Assert.True(mechanism.Handled);
+        Assert.Null(mechanism.Terminal);
+    }
+
+    [Fact]
     public void CaptureMessage_WithConfiguredScope_ScopeCallbackGetsInvoked()
     {
         using var _ = SentrySdk.Init(o =>
@@ -802,7 +1064,7 @@ public class SentrySdkTests : IDisposable
     [Fact]
     public void Implements_ClientExtensions()
     {
-        string[] excludedMembers = [nameof(SentryClientExtensions.GetSentryOptions), nameof(SentryClientExtensions.GetInternalSentryOptions)];
+        string[] excludedMembers = [nameof(SentryClientExtensions.GetSentryOptions)];
         var clientExtensions = typeof(SentryClientExtensions)
             .GetMembers(BindingFlags.Public | BindingFlags.Static)
             .Where(x => !excludedMembers.Contains(x.Name))
@@ -968,6 +1230,53 @@ public class SentrySdkTests : IDisposable
 #endif
 
     [Fact]
+    public void InitHub_DefaultTagsWithScopeSync_RelayedToScopeObserver()
+    {
+        // Arrange
+        var observer = Substitute.For<IScopeObserver>();
+        var options = new SentryOptions
+        {
+            Dsn = ValidDsn,
+            ScopeObserver = observer,
+            EnableScopeSync = true,
+            BackgroundWorker = Substitute.For<IBackgroundWorker>(),
+            InitNativeSdks = false,
+        };
+        options.DefaultTags["env"] = "production";
+        options.DefaultTags["region"] = "us-east-1";
+
+        // Act
+        SentrySdk.InitHub(options);
+
+        // Assert
+        observer.Received(1).SetTag("env", "production");
+        observer.Received(1).SetTag("region", "us-east-1");
+    }
+
+    [Fact]
+    public void InitHub_DefaultTagsWithoutScopeSync_NotRelayedToScopeObserver()
+    {
+        // Arrange
+        var observer = Substitute.For<IScopeObserver>();
+        var options = new SentryOptions
+        {
+            Dsn = ValidDsn,
+            ScopeObserver = observer,
+            EnableScopeSync = false,
+            BackgroundWorker = Substitute.For<IBackgroundWorker>(),
+            InitNativeSdks = false,
+        };
+        options.DefaultTags["env"] = "production";
+        options.DefaultTags["region"] = "us-east-1";
+
+        // Act
+        SentrySdk.InitHub(options);
+
+        // Assert
+        observer.DidNotReceive().SetTag(Arg.Any<string>(), Arg.Any<string>());
+    }
+
+    [Fact]
     public void InitHub_DebugEnabled_DebugLogsLogged()
     {
         var options = new SentryOptions
@@ -990,183 +1299,49 @@ public class SentrySdkTests : IDisposable
             Arg.Any<object[]>());
     }
 
-#if __IOS__
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ProcessOnBeforeSend_NativeErrorSuppression(bool suppressNativeErrors)
+    [Fact]
+    public void WithMonitor_Sync_ForwardsToCurrentHub()
     {
-        // Arrange
-        var options = new SentryOptions
-        {
-            Dsn = ValidDsn,
-            DiagnosticLogger = _logger,
-            IsGlobalModeEnabled = true,
-            Debug = true,
-            AutoSessionTracking = false,
-            BackgroundWorker = Substitute.For<IBackgroundWorker>(),
-            InitNativeSdks = false,
-        };
-        options.Native.SuppressExcBadAccess = suppressNativeErrors;
-
-        var called = false;
-        options.SetBeforeSend(e =>
-        {
-            called = true;
-            return e;
-        });
-
-        var scope = new Scope(options);
         var hub = Substitute.For<IHub>();
-        hub.When(h => hub.ConfigureScope(Arg.Any<Action<Scope>>()))
-            .Do(callback => callback.Arg<Action<Scope>>().Invoke(scope));
+        using var _ = SentrySdk.UseHub(hub);
 
-        var evt = new Sentry.CocoaSdk.SentryEvent();
-        var ex = new Sentry.CocoaSdk.SentryException("Not checked", "EXC_BAD_ACCESS");
-        evt.Exceptions = [ex];
+        var result = SentrySdk.WithMonitor("my-monitor", () => 42);
 
-        // Act
-        var result = SentrySdk.ProcessOnBeforeSend(options, evt, hub);
-
-        // Assert
-        if (suppressNativeErrors)
-        {
-            called.Should().BeFalse();
-            result.Should().BeNull();
-        }
-        else
-        {
-            called.Should().BeTrue();
-            result.Exceptions.First().Type.Should().Be("EXC_BAD_ACCESS");
-        }
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ProcessOnBeforeSend_NativeErrorSuppressionBeforeHubInit(bool suppressNativeErrors)
-    {
-        // Arrange
-        var options = new SentryOptions
-        {
-            Dsn = ValidDsn,
-            DiagnosticLogger = _logger,
-            IsGlobalModeEnabled = true,
-            Debug = true,
-            AutoSessionTracking = false,
-            BackgroundWorker = Substitute.For<IBackgroundWorker>(),
-            InitNativeSdks = false,
-        };
-        options.Native.SuppressExcBadAccess = suppressNativeErrors;
-
-        var scope = new Scope(options);
-        // `SIGABRT` must be filtered out early on startup during
-        // the Cocoa SDK init before the Hub instance has been created
-        var hub = DisabledHub.Instance;
-
-        var evt = new Sentry.CocoaSdk.SentryEvent();
-        var ex = new Sentry.CocoaSdk.SentryException("Not checked", "EXC_BAD_ACCESS");
-        evt.Exceptions = [ex];
-
-        // Act
-        var result = SentrySdk.ProcessOnBeforeSend(options, evt, hub);
-
-        // Assert
-        if (suppressNativeErrors)
-        {
-            result.Should().BeNull();
-        }
-        else
-        {
-            result.Exceptions.First().Type.Should().Be("EXC_BAD_ACCESS");
-        }
+        result.Should().Be(42);
+        hub.Received(1).CaptureCheckIn("my-monitor", CheckInStatus.InProgress, Arg.Any<SentryId?>(),
+            Arg.Any<TimeSpan?>(), Arg.Any<Scope>(), Arg.Any<Action<SentryMonitorOptions>>());
+        hub.Received(1).CaptureCheckIn("my-monitor", CheckInStatus.Ok, Arg.Any<SentryId?>(),
+            Arg.Any<TimeSpan?>(), Arg.Any<Scope>(), Arg.Any<Action<SentryMonitorOptions>>());
     }
 
     [Fact]
-    public void ProcessOnBeforeSend_OptionsBeforeOnSendRuns()
+    public async Task WithMonitor_Async_ForwardsToCurrentHub()
     {
-        // Arrange
-        var options = new SentryOptions
-        {
-            Dsn = ValidDsn,
-            DiagnosticLogger = _logger,
-            IsGlobalModeEnabled = true,
-            Debug = true,
-            AutoSessionTracking = false,
-            BackgroundWorker = Substitute.For<IBackgroundWorker>(),
-            InitNativeSdks = false
-        };
-
-        var native = new Sentry.CocoaSdk.SentryEvent();
-        native.ServerName = "server name";
-        native.Dist = "dist";
-        native.Logger = "logger";
-        native.ReleaseName = "release name";
-        native.Environment = "environment";
-        native.Transaction = "transaction name";
-        options.SetBeforeSend(e =>
-        {
-            e.TransactionName = "dotnet";
-            return e;
-        });
-
-        var scope = new Scope(options);
         var hub = Substitute.For<IHub>();
-        hub.When(h => hub.ConfigureScope(Arg.Any<Action<Scope>>()))
-            .Do(callback => callback.Arg<Action<Scope>>().Invoke(scope));
+        using var _ = SentrySdk.UseHub(hub);
 
-        // Act
-        var result = SentrySdk.ProcessOnBeforeSend(options, native, hub);
+        await SentrySdk.WithMonitorAsync("my-monitor", () => Task.CompletedTask);
 
-        // Assert
-        result.Should().NotBeNull();
-        result.Transaction.Should().Be("dotnet");
+        hub.Received(1).CaptureCheckIn("my-monitor", CheckInStatus.InProgress, Arg.Any<SentryId?>(),
+            Arg.Any<TimeSpan?>(), Arg.Any<Scope>(), Arg.Any<Action<SentryMonitorOptions>>());
+        hub.Received(1).CaptureCheckIn("my-monitor", CheckInStatus.Ok, Arg.Any<SentryId?>(),
+            Arg.Any<TimeSpan?>(), Arg.Any<Scope>(), Arg.Any<Action<SentryMonitorOptions>>());
     }
 
     [Fact]
-    public void ProcessOnBeforeSend_EventProcessorsInvoked()
+    public void WithMonitor_ValueTask_ThrowsWithoutCheckIn()
     {
-        // Arrange
-        var options = new SentryOptions
-        {
-            Dsn = ValidDsn,
-            DiagnosticLogger = _logger,
-            IsGlobalModeEnabled = true,
-            Debug = true,
-            AutoSessionTracking = false,
-            BackgroundWorker = Substitute.For<IBackgroundWorker>(),
-            InitNativeSdks = false,
-        };
-        var eventProcessor = new TestEventProcessor();
-        options.AddEventProcessor(eventProcessor);
-
-        var scope = new Scope(options);
         var hub = Substitute.For<IHub>();
-        hub.When(h => hub.ConfigureScope(Arg.Any<Action<Scope>>()))
-            .Do(callback => callback.Arg<Action<Scope>>().Invoke(scope));
+        using var hubScope = SentrySdk.UseHub(hub);
 
-        var native = new Sentry.CocoaSdk.SentryEvent();
+        Assert.Throws<ArgumentException>("job", () => { _ = SentrySdk.WithMonitor("my-monitor", () => new ValueTask()); });
 
-        // Act
-        SentrySdk.ProcessOnBeforeSend(options, native, hub);
-
-        // Assert
-        eventProcessor.Invoked.Should().BeTrue();
+        hub.DidNotReceive().CaptureCheckIn(Arg.Any<string>(), Arg.Any<CheckInStatus>(), Arg.Any<SentryId?>(),
+            Arg.Any<TimeSpan?>(), Arg.Any<Scope>(), Arg.Any<Action<SentryMonitorOptions>>());
     }
-#endif
 
     public void Dispose()
     {
         SentrySdk.Close();
-    }
-}
-
-file class TestEventProcessor : ISentryEventProcessor
-{
-    public bool Invoked { get; private set; }
-    public SentryEvent Process(SentryEvent @event)
-    {
-        Invoked = true;
-        return @event;
     }
 }

@@ -1,5 +1,4 @@
 using Sentry.Internal;
-using Sentry.Internal.Extensions;
 
 namespace Sentry;
 
@@ -30,12 +29,13 @@ internal class DynamicSamplingContext
         string? release = null,
         string? environment = null,
         string? transactionName = null,
-        IReplaySession? replaySession = null)
+        IReplaySession? replaySession = null,
+        string? orgId = null)
     {
         // Validate and set required values
         if (traceId == SentryId.Empty)
         {
-            throw new ArgumentOutOfRangeException(nameof(traceId), "cannot be empty");
+            throw new ArgumentException("cannot be empty", nameof(traceId));
         }
 
         if (string.IsNullOrWhiteSpace(publicKey))
@@ -95,6 +95,11 @@ internal class DynamicSamplingContext
             items.Add("replay_id", replayId.ToString());
         }
 
+        if (!string.IsNullOrWhiteSpace(orgId))
+        {
+            items.Add("org_id", orgId);
+        }
+
         _items = items;
     }
 
@@ -114,6 +119,10 @@ internal class DynamicSamplingContext
             _items["replay_id"] = replayId.ToString();
         }
     }
+
+    public void SetReplayId(SentryId replayId) => _items["replay_id"] = replayId.ToString();
+
+    public void RemoveReplayId() => _items.Remove("replay_id");
 
     public static DynamicSamplingContext? CreateFromBaggageHeader(BaggageHeader baggage, IReplaySession? replaySession)
     {
@@ -178,7 +187,7 @@ internal class DynamicSamplingContext
         return new DynamicSamplingContext(items);
     }
 
-    public static DynamicSamplingContext CreateFromTransaction(TransactionTracer transaction, SentryOptions options, IReplaySession? replaySession)
+    public static DynamicSamplingContext CreateFromTransaction(TransactionTracer transaction, SentryOptions options, IReplaySession? replaySession, Scope? scope = null)
     {
         // These should already be set on the transaction.
         var publicKey = options.ParsedDsn.PublicKey;
@@ -188,9 +197,8 @@ internal class DynamicSamplingContext
         var sampleRand = transaction.SampleRand;
         var transactionName = transaction.NameSource.IsHighQuality() ? transaction.Name : null;
 
-        // These two may not have been set yet on the transaction, but we can get them directly.
-        var release = options.SettingLocator.GetRelease();
-        var environment = options.SettingLocator.GetEnvironment();
+        var release = options.ScopeDefaults.Release;
+        var environment = options.ScopeDefaults.GetEffectiveEnvironment(scope);
 
         return new DynamicSamplingContext(traceId,
             publicKey,
@@ -200,10 +208,11 @@ internal class DynamicSamplingContext
             release,
             environment,
             transactionName,
-            replaySession);
+            replaySession,
+            orgId: options.GetEffectiveOrgId());
     }
 
-    public static DynamicSamplingContext CreateFromUnsampledTransaction(UnsampledTransaction transaction, SentryOptions options, IReplaySession? replaySession)
+    public static DynamicSamplingContext CreateFromUnsampledTransaction(UnsampledTransaction transaction, SentryOptions options, IReplaySession? replaySession, Scope? scope = null)
     {
         // These should already be set on the transaction.
         var publicKey = options.ParsedDsn.PublicKey;
@@ -213,9 +222,8 @@ internal class DynamicSamplingContext
         var sampleRand = transaction.SampleRand;
         var transactionName = transaction.NameSource.IsHighQuality() ? transaction.Name : null;
 
-        // These two may not have been set yet on the transaction, but we can get them directly.
-        var release = options.SettingLocator.GetRelease();
-        var environment = options.SettingLocator.GetEnvironment();
+        var release = options.ScopeDefaults.Release;
+        var environment = options.ScopeDefaults.GetEffectiveEnvironment(scope);
 
         return new DynamicSamplingContext(traceId,
             publicKey,
@@ -225,15 +233,16 @@ internal class DynamicSamplingContext
             release,
             environment,
             transactionName,
-            replaySession);
+            replaySession,
+            orgId: options.GetEffectiveOrgId());
     }
 
-    public static DynamicSamplingContext CreateFromPropagationContext(SentryPropagationContext propagationContext, SentryOptions options, IReplaySession? replaySession)
+    public static DynamicSamplingContext CreateFromPropagationContext(SentryPropagationContext propagationContext, SentryOptions options, IReplaySession? replaySession, Scope? scope = null)
     {
         var traceId = propagationContext.TraceId;
         var publicKey = options.ParsedDsn.PublicKey;
-        var release = options.SettingLocator.GetRelease();
-        var environment = options.SettingLocator.GetEnvironment();
+        var release = options.ScopeDefaults.Release;
+        var environment = options.ScopeDefaults.GetEffectiveEnvironment(scope);
 
         return new DynamicSamplingContext(
             traceId,
@@ -241,7 +250,32 @@ internal class DynamicSamplingContext
             null,
             release: release,
             environment: environment,
-            replaySession: replaySession
+            replaySession: replaySession,
+            orgId: options.GetEffectiveOrgId()
+            );
+    }
+
+    public static DynamicSamplingContext? CreateFromExternalPropagationContext(
+        IExternalPropagationContext propagationContext, SentryOptions options, IReplaySession? replaySession, Scope? scope = null)
+    {
+        if (propagationContext.TraceId is not { } traceId || traceId == SentryId.Empty)
+        {
+            return null;
+        }
+        var publicKey = options.ParsedDsn.PublicKey;
+        var release = options.ScopeDefaults.Release;
+        var environment = options.ScopeDefaults.GetEffectiveEnvironment(scope);
+
+        return new DynamicSamplingContext(
+            traceId,
+            publicKey,
+            propagationContext.IsSampled,
+            propagationContext.SampleRate,
+            propagationContext.SampleRand,
+            release: release,
+            environment: environment,
+            replaySession: replaySession,
+            orgId: options.GetEffectiveOrgId()
             );
     }
 }
@@ -251,12 +285,15 @@ internal static class DynamicSamplingContextExtensions
     public static DynamicSamplingContext? CreateDynamicSamplingContext(this BaggageHeader baggage, IReplaySession? replaySession = null)
         => DynamicSamplingContext.CreateFromBaggageHeader(baggage, replaySession);
 
-    public static DynamicSamplingContext CreateDynamicSamplingContext(this TransactionTracer transaction, SentryOptions options, IReplaySession? replaySession)
-        => DynamicSamplingContext.CreateFromTransaction(transaction, options, replaySession);
+    public static DynamicSamplingContext CreateDynamicSamplingContext(this TransactionTracer transaction, SentryOptions options, IReplaySession? replaySession, Scope? scope = null)
+        => DynamicSamplingContext.CreateFromTransaction(transaction, options, replaySession, scope);
 
-    public static DynamicSamplingContext CreateDynamicSamplingContext(this UnsampledTransaction transaction, SentryOptions options, IReplaySession? replaySession)
-        => DynamicSamplingContext.CreateFromUnsampledTransaction(transaction, options, replaySession);
+    public static DynamicSamplingContext CreateDynamicSamplingContext(this UnsampledTransaction transaction, SentryOptions options, IReplaySession? replaySession, Scope? scope = null)
+        => DynamicSamplingContext.CreateFromUnsampledTransaction(transaction, options, replaySession, scope);
 
-    public static DynamicSamplingContext CreateDynamicSamplingContext(this SentryPropagationContext propagationContext, SentryOptions options, IReplaySession? replaySession)
-        => DynamicSamplingContext.CreateFromPropagationContext(propagationContext, options, replaySession);
+    public static DynamicSamplingContext CreateDynamicSamplingContext(this SentryPropagationContext propagationContext, SentryOptions options, IReplaySession? replaySession, Scope? scope = null)
+        => DynamicSamplingContext.CreateFromPropagationContext(propagationContext, options, replaySession, scope);
+
+    public static DynamicSamplingContext? CreateDynamicSamplingContext(this IExternalPropagationContext propagationContext, SentryOptions options, IReplaySession? replaySession, Scope? scope = null)
+        => DynamicSamplingContext.CreateFromExternalPropagationContext(propagationContext, options, replaySession, scope);
 }

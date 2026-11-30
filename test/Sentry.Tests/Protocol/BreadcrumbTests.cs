@@ -54,6 +54,20 @@ public class BreadcrumbTests
     }
 
     [Fact]
+    public void Redact_NoMessageOrData_ReturnsNull()
+    {
+        var breadcrumb = new Breadcrumb();
+
+        breadcrumb.Redact();
+
+        using (new AssertionScope())
+        {
+            breadcrumb.Message.Should().BeNull();
+            breadcrumb.Data.Should().BeNull();
+        }
+    }
+
+    [Fact]
     public void SerializeObject_ParameterlessConstructor_IncludesTimestamp()
     {
         var sut = new Breadcrumb("test", "unit");
@@ -62,6 +76,14 @@ public class BreadcrumbTests
         var actual = Json.Parse(actualJson, Breadcrumb.FromJson);
 
         Assert.NotEqual(default, actual.Timestamp);
+    }
+
+    [Fact]
+    public void FromJson_NumericTimestamp_ParsesUnixSeconds()
+    {
+        var actual = Json.Parse("""{"timestamp":1759435453.123,"message":"test"}""", Breadcrumb.FromJson);
+
+        actual.Timestamp.Should().Be(DateTimeOffset.FromUnixTimeMilliseconds(1759435453123));
     }
 
     [Fact]
@@ -99,6 +121,41 @@ public class BreadcrumbTests
         var actual = @case.breadcrumb.ToJsonString(_testOutputLogger);
 
         Assert.Equal(@case.serialized, actual);
+    }
+
+    [Theory]
+    [InlineData("debug", BreadcrumbLevel.Debug)]
+    [InlineData("info", BreadcrumbLevel.Info)]
+    [InlineData("warning", BreadcrumbLevel.Warning)]
+    [InlineData("error", BreadcrumbLevel.Error)]
+    [InlineData("fatal", BreadcrumbLevel.Fatal)]
+    [InlineData("FATAL", BreadcrumbLevel.Fatal)]
+    [InlineData("critical", BreadcrumbLevel.Info)]
+    public void FromJson_Level_ParsesExpectedLevel(string level, BreadcrumbLevel expected)
+    {
+        var actual = Json.Parse($$"""{"timestamp":"9999-12-31T23:59:59.999Z","level":"{{level}}"}""", Breadcrumb.FromJson);
+
+        Assert.Equal(expected, actual.Level);
+    }
+
+    [Theory]
+    [InlineData("warning", BreadcrumbLevel.Warning)]
+    [InlineData("debug", BreadcrumbLevel.Debug)]
+    public void FromJson_Level_UnderTurkishCulture_ParsesExpectedLevel(string level, BreadcrumbLevel expected)
+    {
+        var originalCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("tr-TR");
+
+            var actual = Json.Parse($$"""{"timestamp":"9999-12-31T23:59:59.999Z","level":"{{level}}"}""", Breadcrumb.FromJson);
+
+            Assert.Equal(expected, actual.Level);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+        }
     }
 
     public static IEnumerable<object[]> TestCases()

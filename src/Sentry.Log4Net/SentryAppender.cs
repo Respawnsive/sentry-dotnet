@@ -5,32 +5,39 @@ namespace Sentry.Log4Net;
 /// <summary>
 /// Sentry appender for log4net.
 /// </summary>
-public class SentryAppender : AppenderSkeleton
+public partial class SentryAppender : AppenderSkeleton
 {
-    private readonly Func<string, IDisposable> _initAction;
-    private volatile IDisposable? _sdkHandle;
-
-    private readonly object _initSync = new();
-
-    internal static readonly SdkVersion NameAndVersion
-        = typeof(SentryAppender).Assembly.GetNameAndVersion();
-
-    private static readonly string ProtocolPackageName = "nuget:" + NameAndVersion.Name;
+    private static readonly SentryPackage? Package = typeof(SentryAppender).Assembly.GetNuGetPackage();
 
     private readonly IHub _hub;
+    private readonly UninitializedSdkWarning _uninitializedSdkWarning;
+
+    internal const string UninitializedSdkMessage =
+        "Sentry: the Sentry appender for log4net dropped a log event because Sentry is not initialized, but a " +
+        "DSN was found in the environment or in an assembly attribute. The appender no longer initializes the " +
+        "SDK: call SentrySdk.Init (or UseSentry via one of the integrations) at startup. " +
+        "See https://docs.sentry.io/platforms/dotnet/guides/log4net/";
+
+    internal const string ObsoleteDsn =
+        "The Sentry appender no longer initializes the SDK, so a DSN can no longer be supplied to it. " +
+        "Initialize Sentry with SentrySdk.Init (or UseSentry via one of the integrations), and remove 'Dsn' " +
+        "and any other core SDK settings from the appender configuration.";
 
     /// <summary>
-    /// Sentry DSN.
+    /// Not supported. The Sentry appender no longer initializes the SDK.
     /// </summary>
-    public string? Dsn { get; set; }
+    /// <exception cref="NotSupportedException">When set.</exception>
+    [Obsolete(ObsoleteDsn, error: true)]
+    public string? Dsn
+    {
+        get => null;
+        set => throw new NotSupportedException(ObsoleteDsn);
+    }
+
     /// <summary>
     /// Whether to send the Identity or not.
     /// </summary>
     public bool SendIdentity { get; set; }
-    /// <summary>
-    /// Environment to send in the event.
-    /// </summary>
-    public string? Environment { get; set; }
 
     /// <summary>
     /// Lowest level required for a log message to become an event.
@@ -39,23 +46,17 @@ public class SentryAppender : AppenderSkeleton
     public Level? MinimumEventLevel { get; set; }
 
     /// <summary>
-    /// log4net SDK name.
-    /// </summary>
-    /// <see href="https://github.com/getsentry/sentry-release-registry" />
-    internal const string SdkName = "sentry.dotnet.log4net";
-
-    /// <summary>
     /// Creates a new instance of the <see cref="SentryAppender"/>.
     /// </summary>
-    public SentryAppender() : this(SentrySdk.Init, HubAdapter.Instance)
+    public SentryAppender() : this(HubAdapter.Instance)
     { }
 
-    internal SentryAppender(
-        Func<string, IDisposable> initAction,
-        IHub hubGetter)
+    internal SentryAppender(IHub hub, UninitializedSdkWarning? uninitializedSdkWarning = null)
     {
-        _initAction = initAction;
-        _hub = hubGetter;
+        _hub = hub;
+        _uninitializedSdkWarning = uninitializedSdkWarning
+                                   ?? new UninitializedSdkWarning(
+                                       message => LogLog.Warn(typeof(SentryAppender), message));
     }
 
     /// <summary>
@@ -70,50 +71,58 @@ public class SentryAppender : AppenderSkeleton
             return;
         }
 
-        if (!_hub.IsEnabled && _sdkHandle == null)
+        if (!_hub.IsEnabled)
         {
-            if (Dsn == null)
+            if (MinimumEventLevel is null || loggingEvent.Level >= MinimumEventLevel)
             {
-                return;
+                _uninitializedSdkWarning.WarnOnce(UninitializedSdkMessage);
             }
 
-            lock (_initSync)
-            {
-                // ReSharper disable once NonAtomicCompoundOperator Double init guarded by the lock
-                _sdkHandle ??= _initAction(Dsn);
-            }
+            return;
         }
+
+        CaptureStructuredLog(loggingEvent);
 
         var exception = loggingEvent.ExceptionObject ?? loggingEvent.MessageObject as Exception;
 
         if (MinimumEventLevel is not null && loggingEvent.Level < MinimumEventLevel)
         {
-            var message = !string.IsNullOrWhiteSpace(loggingEvent.RenderedMessage) ? loggingEvent.RenderedMessage : string.Empty;
-            var category = loggingEvent.LoggerName;
-            var level = loggingEvent.ToBreadcrumbLevel();
-            IDictionary<string, string> data = GetLoggingEventProperties(loggingEvent)
-                .Where(kvp => kvp.Value != null)
-                .ToDictionary(kvp => kvp.Key, kvp => kvp.Value!.ToString() ?? "");
-
-            _hub.AddBreadcrumb(message, category, type: null, data, level ?? default);
+            AddBreadcrumbFromLoggingEvent(loggingEvent, exception);
             return;
         }
 
+        CreateSentryEvent(loggingEvent, exception);
+    }
+
+    private void CaptureStructuredLog(LoggingEvent loggingEvent)
+    {
+        var options = _hub.GetSentryOptions();
+        if (options is null)
+        {
+            return;
+        }
+
+        try
+        {
+            CaptureStructuredLog(_hub, options, loggingEvent, SendIdentity);
+        }
+        catch (Exception ex)
+        {
+            options.DiagnosticLogger?.LogError(ex, "Failed to capture structured log. The log will be dropped.");
+        }
+    }
+
+    private void CreateSentryEvent(LoggingEvent loggingEvent, Exception? exception)
+    {
         var evt = new SentryEvent(exception)
         {
             Logger = loggingEvent.LoggerName,
             Level = loggingEvent.ToSentryLevel()
         };
 
-        if (evt.Sdk is { } sdk)
+        if (Package is not null)
         {
-            sdk.Name = SdkName;
-            sdk.Version = NameAndVersion.Version;
-
-            if (NameAndVersion.Version is { } version)
-            {
-                sdk.AddPackage(ProtocolPackageName, version);
-            }
+            evt.Sdk.AddPackage(Package);
         }
 
         if (!string.IsNullOrWhiteSpace(loggingEvent.RenderedMessage))
@@ -131,12 +140,27 @@ public class SentryAppender : AppenderSkeleton
             };
         }
 
-        if (!string.IsNullOrWhiteSpace(Environment))
-        {
-            evt.Environment = Environment;
-        }
-
         _hub.CaptureEvent(evt);
+    }
+
+    private void AddBreadcrumbFromLoggingEvent(LoggingEvent loggingEvent, Exception? exception)
+    {
+        var message = !string.IsNullOrWhiteSpace(loggingEvent.RenderedMessage) ? loggingEvent.RenderedMessage : string.Empty;
+        var category = loggingEvent.LoggerName;
+        var level = loggingEvent.ToBreadcrumbLevel();
+        IDictionary<string, string> data = GetLoggingEventProperties(loggingEvent)
+            .Where(kvp => kvp.Value != null)
+            .ToDictionary(kvp => kvp.Key, kvp => kvp.Value!.ToString() ?? "");
+
+        _hub.AddBreadcrumb(
+            clock: null,
+            message,
+            category,
+            type: null,
+            data,
+            level ?? default,
+            hint: exception.ToHint());
+        return;
     }
 
     private static IEnumerable<KeyValuePair<string, object?>> GetLoggingEventProperties(LoggingEvent loggingEvent)
@@ -199,15 +223,5 @@ public class SentryAppender : AppenderSkeleton
         {
             yield return new KeyValuePair<string, object?>("log4net-level", loggingEvent.Level.Name);
         }
-    }
-
-    /// <summary>
-    /// Disposes the SDK if initialized.
-    /// </summary>
-    protected override void OnClose()
-    {
-        base.OnClose();
-
-        _sdkHandle?.Dispose();
     }
 }

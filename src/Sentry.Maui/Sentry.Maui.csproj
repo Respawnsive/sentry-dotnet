@@ -10,13 +10,15 @@
     <TargetFrameworks Condition="'$(NO_ANDROID)' == ''">$(TargetFrameworks);$(LatestAndroidTfm);$(PreviousAndroidTfm)</TargetFrameworks>
     <TargetFrameworks Condition="'$(NO_IOS)' == '' And $([MSBuild]::IsOSPlatform('OSX'))">$(TargetFrameworks);$(LatestIosTfm);$(PreviousIosTfm)</TargetFrameworks>
     <TargetFrameworks Condition="'$(NO_MACCATALYST)' == '' And $([MSBuild]::IsOSPlatform('OSX'))">$(TargetFrameworks);$(LatestMacCatalystTfm);$(PreviousMacCatalystTfm)</TargetFrameworks>
-    <TargetFrameworks Condition="'$(NO_WINDOWS)' == '' And !$([MSBuild]::IsOSPlatform('Linux'))">$(TargetFrameworks);$(PreviousWindowsTfm)</TargetFrameworks>
+    <TargetFrameworks Condition="'$(NO_WINDOWS)' == '' And !$([MSBuild]::IsOSPlatform('Linux'))">$(TargetFrameworks);$(LatestWindowsTfm);$(PreviousWindowsTfm)</TargetFrameworks>
 
     <!--
       This flag allows us to target Windows-specific code when building on OSX, so we can build and pack all platforms on a single machine.
       See https://learn.microsoft.com/dotnet/core/tools/sdk-errors/netsdk1100
     -->
     <EnableWindowsTargeting Condition="$([MSBuild]::IsOSPlatform('OSX'))">true</EnableWindowsTargeting>
+    <!-- PRI expansion runs makepri.exe, which only runs on Windows -->
+    <AppxGeneratePriEnabled Condition="$([MSBuild]::IsOSPlatform('OSX'))">false</AppxGeneratePriEnabled>
 
     <!-- We'll need to package this only for builds including mobile targets. -->
     <IsPackable Condition="'$(NO_MOBILE)' == 'true'">false</IsPackable>
@@ -30,7 +32,6 @@
 
     <!-- Skip warnings about including Microsoft.Maui.Controls... that should be done from the application -->
     <SkipValidateMauiImplicitPackageReferences>true</SkipValidateMauiImplicitPackageReferences>
-    <AssemblyName>Rsp.$(MSBuildProjectName)</AssemblyName>
 
   </PropertyGroup>
 

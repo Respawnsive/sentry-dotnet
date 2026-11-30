@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Sentry.AspNetCore.TestUtils;
+using Sentry.Internal.DataCollection;
 using Sentry.Internal.OpenTelemetry;
 
 namespace Sentry.AspNetCore.Tests;
@@ -457,6 +458,92 @@ public class SentryTracingMiddlewareTests
         Assert.Equal(expectedBaggageHeader, dsc.ToBaggageHeader().ToString());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Transaction_cookie_attribute_is_filtered_and_gated_on_SendDefaultPii(bool sendDefaultPii)
+    {
+        var transaction = await GetTransactionForRequestWithCookies(options => options.SendDefaultPii = sendDefaultPii);
+
+        transaction.Should().NotBeNull();
+        if (sendDefaultPii)
+        {
+            var cookies = transaction.Data[CookieFilter.RequestCookieAttribute].Should().BeOfType<string[]>().Subject;
+            cookies.Should().Equal("user_session=[Filtered]", "theme=dark-mode", "[Filtered]");
+        }
+        else
+        {
+            transaction.Data.Should().NotContainKey(CookieFilter.RequestCookieAttribute);
+        }
+    }
+
+    [Fact]
+    public async Task Transaction_cookie_attribute_follows_DataCollection_Cookies_over_SendDefaultPii()
+    {
+        var transaction = await GetTransactionForRequestWithCookies(options =>
+        {
+            options.SendDefaultPii = false;
+            options.ConfigureDataCollection(dataCollection =>
+                dataCollection.Cookies = KeyValueCollectionBehavior.DenyList("theme"));
+        });
+
+        transaction.Should().NotBeNull();
+        var cookies = transaction.Data[CookieFilter.RequestCookieAttribute].Should().BeOfType<string[]>().Subject;
+        cookies.Should().Equal("user_session=[Filtered]", "theme=[Filtered]", "[Filtered]");
+    }
+
+    [Fact]
+    public async Task Transaction_cookie_attribute_not_set_when_DataCollection_Cookies_off()
+    {
+        var transaction = await GetTransactionForRequestWithCookies(options =>
+        {
+            options.SendDefaultPii = true;
+            options.ConfigureDataCollection(dataCollection => dataCollection.Cookies = KeyValueCollectionBehavior.Off);
+        });
+
+        transaction.Should().NotBeNull();
+        transaction.Data.Should().NotContainKey(CookieFilter.RequestCookieAttribute);
+    }
+
+    private static async Task<ITransactionData> GetTransactionForRequestWithCookies(Action<SentryAspNetCoreOptions> configureOptions)
+    {
+        ITransactionData transaction = null;
+
+        var hub = new Hub(new SentryOptions { Dsn = ValidDsn, TracesSampleRate = 1 });
+
+        var server = new TestServer(new WebHostBuilder()
+            .UseDefaultServiceProvider(di => di.EnableValidation())
+            .UseSentry(configureOptions)
+            .ConfigureServices(services =>
+            {
+                services.AddRouting();
+
+                services.RemoveAll(typeof(Func<IHub>));
+                services.AddSingleton<Func<IHub>>(() => hub);
+            })
+            .Configure(app =>
+            {
+                app.UseRouting();
+
+                app.UseEndpoints(routes =>
+                {
+                    routes.Map("/person/{id}", _ =>
+                    {
+                        transaction = (ITransactionData)hub.GetSpan();
+                        return Task.CompletedTask;
+                    });
+                });
+            }));
+
+        var client = server.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/person/13");
+        request.Headers.Add("Cookie", "user_session=abc; theme=dark-mode;opaque-token");
+        await client.SendAsync(request);
+
+        return transaction;
+    }
+
     [Fact]
     public async Task Transaction_is_automatically_populated_with_request_data()
     {
@@ -751,5 +838,216 @@ public class SentryTracingMiddlewareTests
         transaction.Should().NotBeNull();
         transaction.Name.Should().Be("GET /person/13.bmp");
         transaction.NameSource.Should().Be(TransactionNameSource.Url);
+    }
+
+    [Fact]
+    public async Task Transaction_TransactionNameProviderSetForRoutedRequest_ProviderOverridesRouteName()
+    {
+        // Arrange
+        SentryTransaction transaction = null;
+
+        const string expectedName = "My custom name";
+
+        var sentryClient = Substitute.For<ISentryClient>();
+        sentryClient.When(x => x.CaptureTransaction(Arg.Any<SentryTransaction>(), Arg.Any<Scope>(), Arg.Any<SentryHint>()))
+            .Do(callback => transaction = callback.Arg<SentryTransaction>());
+
+        var hub = new Hub(new SentryOptions { Dsn = ValidDsn, TracesSampleRate = 1 }, sentryClient);
+
+        var server = new TestServer(new WebHostBuilder()
+            .UseDefaultServiceProvider(di => di.EnableValidation())
+            .UseSentry(aspNetOptions =>
+            {
+                aspNetOptions.TransactionNameProvider = _ => expectedName;
+                aspNetOptions.PreferTransactionNameProvider = true;
+            })
+            .ConfigureServices(services =>
+            {
+                services.AddRouting();
+
+                services.RemoveAll(typeof(Func<IHub>));
+                services.AddSingleton<Func<IHub>>(() => hub);
+            })
+            .Configure(app =>
+            {
+                app.UseRouting();
+
+                app.UseEndpoints(routes => routes.Map("/person/{id}", _ => Task.CompletedTask));
+            }));
+
+        var client = server.CreateClient();
+
+        // Act
+        await client.GetStringAsync("/person/13");
+
+        // Assert
+        transaction.Should().NotBeNull();
+        transaction.Name.Should().Be($"GET {expectedName}");
+        transaction.NameSource.Should().Be(TransactionNameSource.Custom);
+    }
+
+    [Fact]
+    public async Task Transaction_TransactionNameProviderSetForRoutedRequest_DefaultsToRouteBehaviour()
+    {
+        // Arrange
+        SentryTransaction transaction = null;
+
+        var sentryClient = Substitute.For<ISentryClient>();
+        sentryClient.When(x => x.CaptureTransaction(Arg.Any<SentryTransaction>(), Arg.Any<Scope>(), Arg.Any<SentryHint>()))
+            .Do(callback => transaction = callback.Arg<SentryTransaction>());
+
+        var hub = new Hub(new SentryOptions { Dsn = ValidDsn, TracesSampleRate = 1 }, sentryClient);
+
+        var server = new TestServer(new WebHostBuilder()
+            .UseDefaultServiceProvider(di => di.EnableValidation())
+            .UseSentry(aspNetOptions => aspNetOptions.TransactionNameProvider = _ => "My custom name")
+            .ConfigureServices(services =>
+            {
+                services.AddRouting();
+
+                services.RemoveAll(typeof(Func<IHub>));
+                services.AddSingleton<Func<IHub>>(() => hub);
+            })
+            .Configure(app =>
+            {
+                app.UseRouting();
+
+                app.UseEndpoints(routes => routes.Map("/person/{id}", _ => Task.CompletedTask));
+            }));
+
+        var client = server.CreateClient();
+
+        // Act
+        await client.GetStringAsync("/person/13");
+
+        // Assert
+        transaction.Should().NotBeNull();
+        transaction.Name.Should().Be("GET /person/{id}");
+        transaction.NameSource.Should().Be(TransactionNameSource.Route);
+    }
+
+    [Fact]
+    public async Task Transaction_PreferTransactionNameProviderWithNullReturn_PreservesRouteName()
+    {
+        // Arrange
+        SentryTransaction transaction = null;
+
+        var sentryClient = Substitute.For<ISentryClient>();
+        sentryClient.When(x => x.CaptureTransaction(Arg.Any<SentryTransaction>(), Arg.Any<Scope>(), Arg.Any<SentryHint>()))
+            .Do(callback => transaction = callback.Arg<SentryTransaction>());
+
+        var hub = new Hub(new SentryOptions { Dsn = ValidDsn, TracesSampleRate = 1 }, sentryClient);
+
+        var server = new TestServer(new WebHostBuilder()
+            .UseDefaultServiceProvider(di => di.EnableValidation())
+            .UseSentry(aspNetOptions =>
+            {
+                aspNetOptions.TransactionNameProvider = _ => null;
+                aspNetOptions.PreferTransactionNameProvider = true;
+            })
+            .ConfigureServices(services =>
+            {
+                services.AddRouting();
+
+                services.RemoveAll(typeof(Func<IHub>));
+                services.AddSingleton<Func<IHub>>(() => hub);
+            })
+            .Configure(app =>
+            {
+                app.UseRouting();
+
+                app.UseEndpoints(routes => routes.Map("/person/{id}", _ => Task.CompletedTask));
+            }));
+
+        var client = server.CreateClient();
+
+        // Act
+        await client.GetStringAsync("/person/13");
+
+        // Assert
+        transaction.Should().NotBeNull();
+        transaction.Name.Should().Be("GET /person/{id}");
+        transaction.NameSource.Should().Be(TransactionNameSource.Route);
+    }
+
+    [Fact]
+    public async Task Transaction_TransactionNameProviderThrows_UsesUnlabeledTransactionName()
+    {
+        // Arrange
+        SentryTransaction transaction = null;
+
+        var sentryClient = Substitute.For<ISentryClient>();
+        sentryClient.When(x => x.CaptureTransaction(Arg.Any<SentryTransaction>(), Arg.Any<Scope>(), Arg.Any<SentryHint>()))
+            .Do(callback => transaction = callback.Arg<SentryTransaction>());
+
+        var hub = new Hub(new SentryOptions { Dsn = ValidDsn, TracesSampleRate = 1 }, sentryClient);
+
+        var server = new TestServer(new WebHostBuilder()
+            .UseSentry(aspNetOptions => aspNetOptions.TransactionNameProvider = _ => throw new InvalidOperationException())
+            .ConfigureServices(services =>
+            {
+                services.RemoveAll(typeof(Func<IHub>));
+                services.AddSingleton<Func<IHub>>(() => hub);
+            })
+            .Configure(app =>
+            {
+                app.UseSentryTracing();
+                app.Run(_ => Task.CompletedTask);
+            }));
+
+        var client = server.CreateClient();
+
+        // Act
+        var response = await client.GetAsync("/person/13");
+
+        // Assert
+        response.StatusCode.Should().Be(System.Net.HttpStatusCode.OK);
+        transaction.Should().NotBeNull();
+        transaction.Name.Should().Be("<unlabeled transaction>");
+        transaction.NameSource.Should().Be(TransactionNameSource.Custom);
+    }
+
+    [Fact]
+    public async Task Transaction_PreferTransactionNameProviderThrows_PreservesRouteName()
+    {
+        // Arrange
+        SentryTransaction transaction = null;
+
+        var sentryClient = Substitute.For<ISentryClient>();
+        sentryClient.When(x => x.CaptureTransaction(Arg.Any<SentryTransaction>(), Arg.Any<Scope>(), Arg.Any<SentryHint>()))
+            .Do(callback => transaction = callback.Arg<SentryTransaction>());
+
+        var hub = new Hub(new SentryOptions { Dsn = ValidDsn, TracesSampleRate = 1 }, sentryClient);
+
+        var server = new TestServer(new WebHostBuilder()
+            .UseDefaultServiceProvider(di => di.EnableValidation())
+            .UseSentry(aspNetOptions =>
+            {
+                aspNetOptions.TransactionNameProvider = _ => throw new InvalidOperationException();
+                aspNetOptions.PreferTransactionNameProvider = true;
+            })
+            .ConfigureServices(services =>
+            {
+                services.AddRouting();
+
+                services.RemoveAll(typeof(Func<IHub>));
+                services.AddSingleton<Func<IHub>>(() => hub);
+            })
+            .Configure(app =>
+            {
+                app.UseRouting();
+
+                app.UseEndpoints(routes => routes.Map("/person/{id}", _ => Task.CompletedTask));
+            }));
+
+        var client = server.CreateClient();
+
+        // Act
+        await client.GetStringAsync("/person/13");
+
+        // Assert
+        transaction.Should().NotBeNull();
+        transaction.Name.Should().Be("GET /person/{id}");
+        transaction.NameSource.Should().Be(TransactionNameSource.Route);
     }
 }

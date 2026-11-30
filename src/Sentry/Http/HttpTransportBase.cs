@@ -58,9 +58,7 @@ public abstract class HttpTransportBase
         _backpressureMonitor = backpressureMonitor;
     }
 
-    // Keep track of rate limits and their expiry dates.
-    // Internal for testing.
-    internal ConcurrentDictionary<RateLimitCategory, DateTimeOffset> CategoryLimitResets { get; } = new();
+    internal RateLimitResets CategoryLimitResets { get; } = new();
 
     /// <summary>
     /// Processes an envelope before sending.
@@ -110,9 +108,7 @@ public abstract class HttpTransportBase
 
     private void ProcessEnvelopeItem(DateTimeOffset now, EnvelopeItem item, List<EnvelopeItem> items)
     {
-        // Check if there is at least one matching category for this item that is rate-limited
-        var isRateLimited = CategoryLimitResets
-            .Any(kvp => kvp.Value > now && kvp.Key.Matches(item));
+        var isRateLimited = CategoryLimitResets.IsRateLimited(item, now);
 
         if (isRateLimited)
         {
@@ -278,11 +274,7 @@ public abstract class HttpTransportBase
         var rateLimitsEncoded = string.Join(",", rateLimitHeaderValues);
         _options.LogDebug("Parsing rate limit headers: {0}", rateLimitsEncoded);
 
-        // Parse and order by retry-after so that the longer rate limits are set last (and not overwritten)
-        var rateLimits = RateLimit.ParseMany(rateLimitsEncoded).OrderBy(rl => rl.RetryAfter);
-
-        // Persist rate limits
-        foreach (var rateLimit in rateLimits)
+        foreach (var rateLimit in RateLimit.ParseMany(rateLimitsEncoded))
         {
             foreach (var rateLimitCategory in rateLimit.Categories)
             {
@@ -292,7 +284,7 @@ public abstract class HttpTransportBase
                     // Currently we only back off for default/empty namespaces
                     continue;
                 }
-                CategoryLimitResets[rateLimitCategory] = now + rateLimit.RetryAfter;
+                CategoryLimitResets.Extend(rateLimitCategory, now + rateLimit.RetryAfter);
             }
         }
     }
@@ -359,7 +351,8 @@ public abstract class HttpTransportBase
         var eventId = envelope.TryGetEventId(_options.DiagnosticLogger);
 
         // Spare the overhead if level is not enabled
-        if (_options.DiagnosticLogger?.IsEnabled(SentryLevel.Error) is true && response.Content is { } content)
+        var minLogLevel = response.StatusCode == (HttpStatusCode)429 ? SentryLevel.Warning : SentryLevel.Error;
+        if (_options.DiagnosticLogger?.IsEnabled(minLogLevel) is true && response.Content is { } content)
         {
             if (HasJsonContent(content))
             {
@@ -428,7 +421,8 @@ public abstract class HttpTransportBase
 
         var eventId = envelope.TryGetEventId(_options.DiagnosticLogger);
         // Spare the overhead if level is not enabled
-        if (_options.DiagnosticLogger?.IsEnabled(SentryLevel.Error) is true && response.Content is { } content)
+        var minLogLevel = response.StatusCode == (HttpStatusCode)429 ? SentryLevel.Warning : SentryLevel.Error;
+        if (_options.DiagnosticLogger?.IsEnabled(minLogLevel) is true && response.Content is { } content)
         {
             if (HasJsonContent(content))
             {
@@ -506,7 +500,7 @@ public abstract class HttpTransportBase
             return;
         }
 
-        _options.ClientReportRecorder.RecordDiscardedEvents(DiscardReason.NetworkError, envelope);
+        _options.ClientReportRecorder.RecordDiscardedEvents(DiscardReason.SendError, envelope);
 
         // Also restore any counts that were trying to be sent, so they are not lost.
         var clientReportItems = envelope.Items.Where(x => x.TryGetType() == "client_report");
@@ -519,6 +513,18 @@ public abstract class HttpTransportBase
 
     private void LogFailure(string responseString, HttpStatusCode responseStatusCode, SentryId? eventId)
     {
+        if (responseStatusCode == HttpStatusCode.RequestEntityTooLarge)
+        {
+            LogRequestTooLarge(eventId, responseString);
+            return;
+        }
+
+        if (responseStatusCode == (HttpStatusCode)429)
+        {
+            LogRateLimited(eventId, responseString);
+            return;
+        }
+
         _options.LogError("{0}: Sentry rejected the envelope '{1}'. Status code: {2}. Error detail: {3}.",
             _typeName,
             eventId,
@@ -536,12 +542,53 @@ public abstract class HttpTransportBase
             responseJson.GetPropertyOrNull("causes")?.EnumerateArray().Select(j => j.GetString()).ToArray()
             ?? Array.Empty<string>();
 
+        if (responseStatusCode == HttpStatusCode.RequestEntityTooLarge)
+        {
+            var responseDetail = errorCauses.Length > 0
+                ? $"{errorMessage} ({string.Join(", ", errorCauses)})"
+                : errorMessage;
+            LogRequestTooLarge(eventId, responseDetail);
+            return;
+        }
+
+        if (responseStatusCode == (HttpStatusCode)429)
+        {
+            var responseDetail = errorCauses.Length > 0
+                ? $"{errorMessage} ({string.Join(", ", errorCauses)})"
+                : errorMessage;
+            LogRateLimited(eventId, responseDetail);
+            return;
+        }
+
         _options.LogError("{0}: Sentry rejected the envelope '{1}'. Status code: {2}. Error detail: {3}. Error causes: {4}.",
             _typeName,
             eventId,
             responseStatusCode,
             errorMessage,
             string.Join(", ", errorCauses));
+    }
+
+    private void LogRequestTooLarge(SentryId? eventId, string responseDetail)
+    {
+        _options.LogError(
+            "{0}: Sentry rejected the envelope '{1}' because it exceeded the maximum allowed size. " +
+            "Consider reducing attachment sizes, removing unnecessary data, or splitting large payloads into smaller requests. " +
+            "Server response: {2}",
+            _typeName,
+            eventId,
+            responseDetail);
+    }
+
+    private void LogRateLimited(SentryId? eventId, string responseDetail)
+    {
+        _options.LogWarning(
+            "{0}: Sentry rejected the envelope '{1}' due to rate limiting. " +
+            "This may indicate that you are sending too much data or have exceeded your quota. " +
+            "See https://docs.sentry.io/product/accounts/quotas/ for more information. " +
+            "Server response: {2}",
+            _typeName,
+            eventId,
+            responseDetail);
     }
 
     private static bool HasJsonContent(HttpContent content) =>

@@ -1,6 +1,6 @@
 {
   "solution": {
-    "path": "Sentry.sln",
+    "path": "Sentry.slnx",
     "projects": [
       "src\\Sentry.Analyzers\\Sentry.Analyzers.csproj",
       "src\\Sentry.Android.AssemblyReader\\Sentry.Android.AssemblyReader.csproj",
@@ -12,6 +12,7 @@
       "src\\Sentry.DiagnosticSource\\Sentry.DiagnosticSource.csproj",
       "src\\Sentry.EntityFramework\\Sentry.EntityFramework.csproj",
       "src\\Sentry.Extensions.AI\\Sentry.Extensions.AI.csproj",
+      "src\\Sentry.Extensions.Hosting\\Sentry.Extensions.Hosting.csproj",
       "src\\Sentry.Extensions.Logging\\Sentry.Extensions.Logging.csproj",
       "src\\Sentry.Google.Cloud.Functions\\Sentry.Google.Cloud.Functions.csproj",
       "src\\Sentry.Hangfire\\Sentry.Hangfire.csproj",
@@ -20,8 +21,11 @@
       "src\\Sentry.Maui\\Sentry.Maui.csproj",
       "src\\Sentry.Uno\\Sentry.Uno.csproj",
       "src\\Sentry.NLog\\Sentry.NLog.csproj",
+      "src\\Sentry.OpenTelemetry.Exporter\\Sentry.OpenTelemetry.Exporter.csproj",
       "src\\Sentry.OpenTelemetry\\Sentry.OpenTelemetry.csproj",
       "src\\Sentry.Profiling\\Sentry.Profiling.csproj",
+      "src\\Sentry.Quartz\\Sentry.Quartz.csproj",
+      "src\\Sentry.Quartz3\\Sentry.Quartz3.csproj",
       "src\\Sentry.Serilog\\Sentry.Serilog.csproj",
       "src\\Sentry\\Sentry.csproj"
     ]

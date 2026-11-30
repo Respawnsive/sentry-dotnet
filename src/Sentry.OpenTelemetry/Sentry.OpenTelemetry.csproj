@@ -13,11 +13,25 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Sentry\Sentry.csproj" />
+    <!--For the sake of two tiny files, it didn't seem worth creating another NuGet package... so as a quick and dirty
+       hack, we're just including the code that is needed by both packages here. We'll eventually be deprecating the
+       Sentry.OpenTelemetry package in favor of the Sentry.OpenTelemetry.Exporter package,
+       so this is a temporary solution.
+       -->
+    <Compile Include="..\Sentry.OpenTelemetry.Exporter\SentryPropagator.cs" />
+    <Compile Include="..\Sentry.OpenTelemetry.Exporter\ActivityExtensions.cs" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Version 1.6.0 is the minimum version that does not have trim warnings   -->
-    <PackageReference Include="OpenTelemetry" Version="1.6.0" />
+    <!-- 1.6.0 was the lowest version without trim warnings; 1.12.0 is the lowest that also avoids
+         the delisted 1.10.0-1.11.1 range (GHSA-8785-wc3w-h8q6). -->
+    <PackageReference Include="OpenTelemetry" Version="1.12.0" />
+  </ItemGroup>
+
+  <!-- On .NET Framework, we need an assembly reference to System.Net.Http. OpenTelemetry 1.6.0 pulled
+       one in transitively; 1.12.0 dropped those dependencies, so reference it explicitly. -->
+  <ItemGroup Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'">
+    <Reference Include="System.Net.Http" />
   </ItemGroup>
 
   <ItemGroup>

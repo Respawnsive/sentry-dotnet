@@ -1,4 +1,3 @@
-using NSubstitute.ReceivedExtensions;
 using Sentry.Internal.Http;
 using BackgroundWorker = Sentry.Internal.BackgroundWorker;
 
@@ -228,6 +227,46 @@ public partial class SentryClientTests : IDisposable
     }
 
     [Fact]
+    public void CaptureEvent_ExceptionProcessorThrows_DropsEventAndRecordsDiscard()
+    {
+        var exception = new InvalidOperationException("processor failed");
+        var processor = Substitute.For<ISentryEventExceptionProcessor>();
+        processor.When(p => p.Process(Arg.Any<Exception>(), Arg.Any<SentryEvent>())).Throw(exception);
+        _fixture.SentryOptions.AddExceptionProcessor(processor);
+        _fixture.SentryOptions.AddDiagnosticLoggerSubstitute();
+
+        var id = _fixture.GetSut().CaptureEvent(new SentryEvent(new Exception()));
+
+        id.Should().Be(SentryId.Empty);
+        _ = _fixture.BackgroundWorker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.Received(1)
+            .RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Error);
+        _fixture.SentryOptions.ReceivedLogError(exception, "Exception processor {0} threw an exception. The event will be dropped.");
+    }
+
+    [Fact]
+    public void CaptureEvent_SdkExceptionProcessorThrows_SendsEventWithoutDiscard()
+    {
+        var exception = new InvalidOperationException("processor failed");
+        var sdkProcessor = Substitute.For<ISentryEventExceptionProcessor, ISdkProcessor>();
+        sdkProcessor.When(p => p.Process(Arg.Any<Exception>(), Arg.Any<SentryEvent>())).Throw(exception);
+        var nextProcessor = Substitute.For<ISentryEventExceptionProcessor>();
+        _fixture.SentryOptions.AddExceptionProcessor(sdkProcessor);
+        _fixture.SentryOptions.AddExceptionProcessor(nextProcessor);
+        _fixture.SentryOptions.AddDiagnosticLoggerSubstitute();
+        var evt = new SentryEvent(new Exception());
+
+        var id = _fixture.GetSut().CaptureEvent(evt);
+
+        id.Should().Be(evt.EventId);
+        nextProcessor.Received(1).Process(evt.Exception!, evt);
+        _ = _fixture.BackgroundWorker.Received(1).EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.DidNotReceive()
+            .RecordDiscardedEvent(Arg.Any<DiscardReason>(), Arg.Any<DataCategory>(), Arg.Any<int>());
+        _fixture.SentryOptions.ReceivedLogError(exception, "Exception processor {0} threw an exception. Continuing with the remaining processors.");
+    }
+
+    [Fact]
     public void CaptureEvent_NullEventWithScope_EmptyGuid()
     {
         var sut = _fixture.GetSut();
@@ -302,10 +341,17 @@ public partial class SentryClientTests : IDisposable
         Assert.Equal(scope.Breadcrumbs, @event.Breadcrumbs);
     }
 
-    [Fact]
+    [SkippableFact]
     public void CaptureEvent_UserIsNull_SetsFallbackUserId()
     {
+#if NET5_0_OR_GREATER
+        Skip.If(System.OperatingSystem.IsAndroid() || System.OperatingSystem.IsIOS(),
+            $"On mobile, User.Id is set by {nameof(GlobalRootScopeIntegration)} at startup, not the enricher.");
+#endif
         // Arrange
+        // In global mode the userid gets set at app startup via the GlobalRootScopeIntegration, rather than by an
+        // enricher during capture... so this functionality in SentryClient only works when IsGlobalModeEnabled is false
+        _fixture.SentryOptions.IsGlobalModeEnabled = false;
         var scope = new Scope(_fixture.SentryOptions);
         var @event = new SentryEvent();
 
@@ -318,10 +364,13 @@ public partial class SentryClientTests : IDisposable
         @event.User.Id.Should().NotBeNullOrWhiteSpace();
     }
 
-    [Fact]
-    public void CaptureEvent_Redact_Breadcrumbs()
+    [Theory]
+    [InlineData(false, "Visited https://[Filtered]@sentry.io in session")]
+    [InlineData(true, "Visited https://user@sentry.io in session")]
+    public void CaptureEvent_Redact_Breadcrumbs(bool sendDefaultPii, string expected)
     {
         // Act
+        _fixture.SentryOptions.SendDefaultPii = sendDefaultPii;
         var scope = new Scope(_fixture.SentryOptions);
         scope.AddBreadcrumb("Visited https://user@sentry.io in session");
         var @event = new SentryEvent();
@@ -338,7 +387,7 @@ public partial class SentryClientTests : IDisposable
         var actual = (SentryEvent)(envelope.Items[0].Payload as JsonSerializable)?.Source;
         actual.Should().NotBeNull();
         actual?.Breadcrumbs.Count.Should().Be(1);
-        actual?.Breadcrumbs.ToArray()[0].Message.Should().Be($"Visited https://{PiiExtensions.RedactedText}@sentry.io in session");
+        actual?.Breadcrumbs.ToArray()[0].Message.Should().Be(expected);
     }
 
     [Fact]
@@ -367,6 +416,36 @@ public partial class SentryClientTests : IDisposable
     }
 
     [Fact]
+    public void CaptureEvent_BeforeSendThrows_DropsEventAndRecordsDiscard()
+    {
+        var exception = new InvalidOperationException("callback failed");
+        _fixture.SentryOptions.SetBeforeSend((_, _) => throw exception);
+        _fixture.SentryOptions.AddDiagnosticLoggerSubstitute();
+        var @event = new SentryEvent();
+
+        var sut = _fixture.GetSut();
+        var id = sut.CaptureEvent(@event);
+
+        id.Should().Be(SentryId.Empty);
+        _ = _fixture.BackgroundWorker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.Received(1)
+            .RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Error);
+        _fixture.SentryOptions.ReceivedLogError(exception, "The BeforeSend callback threw an exception. The event will be dropped.");
+    }
+
+    [Fact]
+    public void CaptureEvent_BeforeSendThrows_DoesNotAttachFailureToEvent()
+    {
+        _fixture.SentryOptions.SetBeforeSend((_, _) => throw new InvalidOperationException("callback failed"));
+        var @event = new SentryEvent();
+
+        var sut = _fixture.GetSut();
+        _ = sut.CaptureEvent(@event);
+
+        @event.Breadcrumbs.Should().BeEmpty();
+    }
+
+    [Fact]
     public void CaptureEvent_EventProcessor_RejectEvent_RecordsDiscard()
     {
         var processor = Substitute.For<ISentryEventProcessor>();
@@ -382,6 +461,59 @@ public partial class SentryClientTests : IDisposable
     }
 
     [Fact]
+    public void CaptureEvent_EventProcessorThrows_DropsEventAndRecordsDiscard()
+    {
+        var processor = Substitute.For<ISentryEventProcessor>();
+        processor.Process(Arg.Any<SentryEvent>()).Throws(new InvalidOperationException());
+
+        _fixture.SentryOptions.AddEventProcessor(processor);
+
+        var sut = _fixture.GetSut();
+        var id = sut.CaptureEvent(new SentryEvent());
+
+        id.Should().Be(SentryId.Empty);
+        _fixture.BackgroundWorker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.Received(1)
+            .RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Error);
+    }
+
+    [Fact]
+    public void CaptureEvent_DelegateEventProcessorThrows_DropsEventAndRecordsDiscard()
+    {
+        var scope = new Scope(_fixture.SentryOptions);
+        scope.AddEventProcessor(_ => throw new InvalidOperationException());
+
+        var id = _fixture.GetSut().CaptureEvent(new SentryEvent(), scope);
+
+        id.Should().Be(SentryId.Empty);
+        _fixture.ClientReportRecorder.Received(1)
+            .RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Error);
+    }
+
+    [Fact]
+    public void CaptureEvent_SdkEventProcessorThrows_SendsEventWithoutDiscard()
+    {
+        var exception = new InvalidOperationException("processor failed");
+        var sdkProcessor = Substitute.For<ISentryEventProcessor, ISdkProcessor>();
+        sdkProcessor.Process(Arg.Any<SentryEvent>()).Throws(exception);
+        var nextProcessor = Substitute.For<ISentryEventProcessor>();
+        nextProcessor.Process(Arg.Any<SentryEvent>()).Returns(c => c.Arg<SentryEvent>());
+        _fixture.SentryOptions.AddEventProcessor(sdkProcessor);
+        _fixture.SentryOptions.AddEventProcessor(nextProcessor);
+        _fixture.SentryOptions.AddDiagnosticLoggerSubstitute();
+        var evt = new SentryEvent();
+
+        var id = _fixture.GetSut().CaptureEvent(evt);
+
+        id.Should().Be(evt.EventId);
+        nextProcessor.Received(1).Process(evt);
+        _ = _fixture.BackgroundWorker.Received(1).EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.DidNotReceive()
+            .RecordDiscardedEvent(Arg.Any<DiscardReason>(), Arg.Any<DataCategory>(), Arg.Any<int>());
+        _fixture.SentryOptions.ReceivedLogError(exception, "Event processor {0} threw an exception. Continuing with the remaining processors.");
+    }
+
+    [Fact]
     public void CaptureEvent_ExceptionFilter_RecordsDiscard()
     {
         var filter = Substitute.For<IExceptionFilter>();
@@ -394,6 +526,41 @@ public partial class SentryClientTests : IDisposable
 
         _fixture.ClientReportRecorder.Received(1)
             .RecordDiscardedEvent(DiscardReason.EventProcessor, DataCategory.Error);
+    }
+
+    [Fact]
+    public void CaptureEvent_ExceptionFilterThrows_DropsEventAndRecordsDiscard()
+    {
+        var exception = new InvalidOperationException("filter failed");
+        var filter = Substitute.For<IExceptionFilter>();
+        filter.Filter(Arg.Any<Exception>()).Throws(exception);
+        _fixture.SentryOptions.AddExceptionFilter(filter);
+        _fixture.SentryOptions.AddDiagnosticLoggerSubstitute();
+
+        var id = _fixture.GetSut().CaptureException(new Exception());
+
+        id.Should().Be(SentryId.Empty);
+        _ = _fixture.BackgroundWorker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.Received(1)
+            .RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Error);
+        _fixture.SentryOptions.ReceivedLogError(exception, "Exception filter {0} threw an exception. The event will be dropped.");
+    }
+
+    [Fact]
+    public void CaptureEvent_ExceptionFilterThrowsForInnerException_DropsEventAndRecordsDiscard()
+    {
+        var filter = Substitute.For<IExceptionFilter>();
+        filter.Filter(Arg.Is<Exception>(e => e is InvalidOperationException)).Throws(new ArgumentException("filter failed"));
+        _fixture.SentryOptions.AddExceptionFilter(filter);
+
+        var id = _fixture.GetSut().CaptureException(new AggregateException(new InvalidOperationException()));
+
+        id.Should().Be(SentryId.Empty);
+        _ = _fixture.BackgroundWorker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.Received(1)
+            .RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Error);
+        _fixture.ClientReportRecorder.DidNotReceive()
+            .RecordDiscardedEvent(DiscardReason.EventProcessor, Arg.Any<DataCategory>(), Arg.Any<int>());
     }
 
     [Fact]
@@ -977,6 +1144,169 @@ public partial class SentryClientTests : IDisposable
     }
 
     [Fact]
+    public void CaptureFeedback_WithEventProcessor_EventProcessorApplied()
+    {
+        //Arrange
+        var feedback = new SentryFeedback("Everything is great!");
+        var eventProcessor = Substitute.For<ISentryEventProcessor>();
+        eventProcessor.Process(Arg.Any<SentryEvent>()).Returns(e =>
+        {
+            var evt = (SentryEvent)e[0];
+            evt.Environment = "testing 123";
+            return evt;
+        });
+        _fixture.SentryOptions.AddEventProcessor(eventProcessor);
+        var sut = _fixture.GetSut();
+
+        Envelope envelope = null;
+        sut.Worker.When(w => w.EnqueueEnvelope(Arg.Any<Envelope>()))
+            .Do(callback => envelope = callback.Arg<Envelope>());
+
+        //Act
+        var result = sut.CaptureFeedback(feedback);
+
+        //Assert
+        result.Should().NotBe(SentryId.Empty);
+        _ = sut.Worker.Received(1).EnqueueEnvelope(Arg.Any<Envelope>());
+        envelope.Should().NotBeNull();
+        envelope.Items.Should().Contain(item => item.TryGetType() == EnvelopeItem.TypeValueFeedback);
+        var item = envelope.Items.First(x => x.TryGetType() == EnvelopeItem.TypeValueFeedback);
+        var @event = (SentryEvent)((JsonSerializable)item.Payload).Source;
+        @event.Environment.Should().Be("testing 123");
+        @event.Sdk.InternalPackages.Should().ContainSingle().Which.Name.Should().Be("nuget:sentry.dotnet");
+    }
+
+    [Fact]
+    public void CaptureFeedback_EventDropped_SendsClientReport()
+    {
+        //Arrange
+        var feedback = new SentryFeedback("Everything is great!");
+        var eventProcessor = Substitute.For<ISentryEventProcessor>();
+        eventProcessor.Process(Arg.Any<SentryEvent>()).Returns(_ => null);
+        _fixture.SentryOptions.AddEventProcessor(eventProcessor);
+        var sut = _fixture.GetSut();
+
+        //Act
+        var id = sut.CaptureFeedback(feedback, out var result);
+
+        //Assert
+        result.Should().Be(CaptureFeedbackResult.DroppedByEventProcessor);
+        id.Should().Be(SentryId.Empty);
+        var expectedReason = DiscardReason.EventProcessor;
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(expectedReason, DataCategory.Feedback);
+    }
+
+    [Fact]
+    public void CaptureFeedback_BeforeSendFeedbackSet_CallbackInvokedAndMutationApplied()
+    {
+        //Arrange
+        var feedback = new SentryFeedback("Everything is great!");
+        SentryEvent received = null;
+        _fixture.SentryOptions.SetBeforeSendFeedback((@event, _) =>
+        {
+            received = @event;
+            @event.SetTag("scrubbed", "true");
+            return @event;
+        });
+        var sut = _fixture.GetSut();
+
+        Envelope envelope = null;
+        sut.Worker.When(w => w.EnqueueEnvelope(Arg.Any<Envelope>()))
+            .Do(callback => envelope = callback.Arg<Envelope>());
+
+        //Act
+        var id = sut.CaptureFeedback(feedback, out var result);
+
+        //Assert
+        result.Should().Be(CaptureFeedbackResult.Success);
+        id.Should().NotBe(SentryId.Empty);
+        received.Should().NotBeNull();
+        received.Contexts.Feedback.Should().NotBeNull();
+        received.Contexts.Feedback!.Message.Should().Be("Everything is great!");
+        var item = envelope.Items.First(x => x.TryGetType() == EnvelopeItem.TypeValueFeedback);
+        var @event = (SentryEvent)((JsonSerializable)item.Payload).Source;
+        @event.Tags.Should().Contain(new KeyValuePair<string, string>("scrubbed", "true"));
+    }
+
+    [Fact]
+    public void CaptureFeedback_BeforeSendFeedbackSet_ReceivesHintFromCaller()
+    {
+        //Arrange
+        var feedback = new SentryFeedback("Everything is great!");
+        var hint = new SentryHint();
+        var attachment = AttachmentHelper.FakeAttachment("scrub-me.txt");
+        hint.Attachments.Add(attachment);
+        SentryHint receivedHint = null;
+        _fixture.SentryOptions.SetBeforeSendFeedback((@event, h) =>
+        {
+            receivedHint = h;
+            return @event;
+        });
+        var sut = _fixture.GetSut();
+
+        //Act
+        var id = sut.CaptureFeedback(feedback, out var result, null, hint);
+
+        //Assert
+        result.Should().Be(CaptureFeedbackResult.Success);
+        id.Should().NotBe(SentryId.Empty);
+        receivedHint.Should().BeSameAs(hint);
+        receivedHint.Attachments.Should().Contain(attachment);
+    }
+
+    [Fact]
+    public void CaptureFeedback_BeforeSendFeedbackReturnsNull_FeedbackDropped()
+    {
+        //Arrange
+        var feedback = new SentryFeedback("Everything is great!");
+        _fixture.SentryOptions.SetBeforeSendFeedback((SentryEvent _) => null);
+        var sut = _fixture.GetSut();
+
+        //Act
+        var id = sut.CaptureFeedback(feedback, out var result);
+
+        //Assert
+        result.Should().Be(CaptureFeedbackResult.DroppedByBeforeSendFeedback);
+        id.Should().Be(SentryId.Empty);
+        _ = sut.Worker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.BeforeSend, DataCategory.Feedback);
+    }
+
+    [Fact]
+    public void CaptureFeedback_BeforeSendFeedbackThrows_FeedbackDropped()
+    {
+        //Arrange
+        var feedback = new SentryFeedback("Everything is great!");
+        _fixture.SentryOptions.SetBeforeSendFeedback((SentryEvent _) => throw new InvalidOperationException("boom"));
+        var sut = _fixture.GetSut();
+
+        //Act
+        var id = sut.CaptureFeedback(feedback, out var result);
+
+        //Assert
+        result.Should().Be(CaptureFeedbackResult.DroppedByBeforeSendFeedback);
+        id.Should().Be(SentryId.Empty);
+        _ = sut.Worker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Feedback);
+    }
+
+    [Fact]
+    public void CaptureFeedback_EnqueueFails_ReturnsUnknownError()
+    {
+        //Arrange
+        var feedback = new SentryFeedback("Everything is great!");
+        _fixture.BackgroundWorker.EnqueueEnvelope(Arg.Any<Envelope>()).Returns(false);
+        var sut = _fixture.GetSut();
+
+        //Act
+        var id = sut.CaptureFeedback(feedback, out var result);
+
+        //Assert
+        result.Should().Be(CaptureFeedbackResult.UnknownError);
+        id.Should().Be(SentryId.Empty);
+    }
+
+    [Fact]
     public void CaptureFeedback_WithHint_HasHintAttachment()
     {
         //Arrange
@@ -993,6 +1323,28 @@ public partial class SentryClientTests : IDisposable
         _ = sut.Worker.Received(1).EnqueueEnvelope(Arg.Any<Envelope>());
         sut.Worker.Received(1).EnqueueEnvelope(Arg.Is<Envelope>(envelope =>
             envelope.Items.Count(item => item.TryGetType() == "attachment") == 1));
+    }
+
+    [Fact]
+    public void CaptureFeedback_FeedbackHasReleaseAndEnvironment()
+    {
+        // Arrange
+        _fixture.SentryOptions.Release = "my-test-release";
+        _fixture.SentryOptions.Environment = "my-test-environment";
+        Envelope envelope = null;
+        var sut = _fixture.GetSut();
+        sut.Worker.EnqueueEnvelope(Arg.Do<Envelope>(e => envelope = e));
+        var feedback = new SentryFeedback("Test feedback");
+
+        // Act
+        var result = sut.CaptureFeedback(feedback);
+
+        // Assert
+        result.Should().NotBe(SentryId.Empty);
+        var item = envelope.Items.First(x => x.TryGetType() == EnvelopeItem.TypeValueFeedback);
+        var @event = (SentryEvent)((JsonSerializable)item.Payload).Source;
+        Assert.Equal(_fixture.SentryOptions.Release, @event.Release);
+        Assert.Equal(_fixture.SentryOptions.Environment, @event.Environment);
     }
 
     [Fact]
@@ -1106,6 +1458,119 @@ public partial class SentryClientTests : IDisposable
     }
 
     [Fact]
+    public void CaptureTransaction_MatchesIgnoreTransactions_Dropped()
+    {
+        // Arrange
+        _fixture.SentryOptions.IgnoreTransactions = new List<StringOrRegex> { "GET /health" };
+        var client = _fixture.GetSut();
+
+        var sentryTransaction = new SentryTransaction("GET /health", "http.server")
+        {
+            IsSampled = true,
+            EndTimestamp = DateTimeOffset.Now // finished
+        };
+
+        // Act
+        client.CaptureTransaction(sentryTransaction);
+
+        // Assert
+        _ = client.Worker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+
+        var expectedSpanCount = sentryTransaction.Spans.Count + 1; // 1 for each span + one for the root transaction
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.EventProcessor, DataCategory.Transaction);
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.EventProcessor, DataCategory.Span, expectedSpanCount);
+    }
+
+    [Fact]
+    public void CaptureTransaction_MatchesIgnoreTransactionsRegex_Dropped()
+    {
+        // Arrange
+        _fixture.SentryOptions.IgnoreTransactions = new List<StringOrRegex> { new(new Regex(@"^GET /health/\d+$")) };
+        var client = _fixture.GetSut();
+
+        // Act
+        client.CaptureTransaction(
+            new SentryTransaction("GET /health/123", "http.server")
+            {
+                IsSampled = true,
+                EndTimestamp = DateTimeOffset.Now // finished
+            });
+
+        // Assert
+        _ = client.Worker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+    }
+
+    [Fact]
+    public void CaptureTransaction_DoesNotMatchIgnoreTransactions_Sent()
+    {
+        // Arrange
+        _fixture.SentryOptions.IgnoreTransactions = new List<StringOrRegex> { "GET /health" };
+        var client = _fixture.GetSut();
+
+        // Act
+        client.CaptureTransaction(
+            new SentryTransaction("GET /api/users", "http.server")
+            {
+                IsSampled = true,
+                EndTimestamp = DateTimeOffset.Now // finished
+            });
+
+        // Assert
+        _ = client.Worker.Received(1).EnqueueEnvelope(Arg.Any<Envelope>());
+    }
+
+    [Fact]
+    public void CaptureTransaction_MatchesIgnoreTransactions_BeforeSendTransactionNotInvoked()
+    {
+        // Arrange: IgnoreTransactions is applied before the BeforeSendTransaction
+        // callback, so the callback must not observe an ignored transaction.
+        _fixture.SentryOptions.IgnoreTransactions = new List<StringOrRegex> { "GET /health" };
+        var beforeSendTransactionInvoked = false;
+        _fixture.SentryOptions.SetBeforeSendTransaction((tx, _) =>
+        {
+            beforeSendTransactionInvoked = true;
+            return tx;
+        });
+        var client = _fixture.GetSut();
+
+        // Act
+        client.CaptureTransaction(
+            new SentryTransaction("GET /health", "http.server")
+            {
+                IsSampled = true,
+                EndTimestamp = DateTimeOffset.Now // finished
+            });
+
+        // Assert
+        beforeSendTransactionInvoked.Should().BeFalse();
+        _ = client.Worker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+    }
+
+    [Fact]
+    public void CaptureTransaction_SampledOutAndMatchesIgnoreTransactions_RecordedAsSampleRate()
+    {
+        // Arrange: a sampled-out transaction whose name also matches an ignore pattern must be
+        // attributed to sampling (the earlier, primary drop reason), not to IgnoreTransactions.
+        _fixture.SentryOptions.IgnoreTransactions = new List<StringOrRegex> { "GET /health" };
+        var client = _fixture.GetSut();
+
+        var hub = Substitute.For<IHub>();
+        var transaction = new UnsampledTransaction(hub, new TransactionContext("GET /health", "http.server"));
+        transaction.StartChild("span1");
+
+        // Act
+        client.CaptureTransaction(new SentryTransaction(transaction));
+
+        // Assert
+        _ = client.Worker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+
+        var expectedSpanCount = transaction.Spans.Count + 1; // 1 for each span + one for the root transaction
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.SampleRate, DataCategory.Transaction);
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(DiscardReason.SampleRate, DataCategory.Span, expectedSpanCount);
+        _fixture.ClientReportRecorder.DidNotReceive().RecordDiscardedEvent(DiscardReason.EventProcessor, DataCategory.Transaction);
+    }
+
+    [Fact]
     public void CaptureTransaction_NotFinished_Sent()
     {
         // Arrange
@@ -1141,11 +1606,13 @@ public partial class SentryClientTests : IDisposable
             });
     }
 
-    [Fact]
-    public void CaptureTransaction_Redact_Description()
+    [Theory]
+    [InlineData(false, "The URL: https://[Filtered]@sentry.io has PII data in it")]
+    [InlineData(true, "The URL: https://user@sentry.io has PII data in it")]
+    public void CaptureTransaction_Redact_Description(bool sendDefaultPii, string expected)
     {
         // Arrange
-        _fixture.SentryOptions.SendDefaultPii = false;
+        _fixture.SentryOptions.SendDefaultPii = sendDefaultPii;
         var client = _fixture.GetSut();
         var original = new SentryTransaction(
             "test name",
@@ -1168,7 +1635,7 @@ public partial class SentryClientTests : IDisposable
         var actual = (envelope.Items[0].Payload as JsonSerializable)?.Source as SentryTransaction;
         actual?.Name.Should().Be(original.Name);
         actual?.Operation.Should().Be(original.Operation);
-        actual?.Description.Should().Be(original.Description.RedactUrl()); // Should be redacted
+        actual?.Description.Should().Be(expected);
     }
 
     [Fact]
@@ -1220,9 +1687,85 @@ public partial class SentryClientTests : IDisposable
     }
 
     [Fact]
-    public void CaptureTransaction_UserIsNull_SetsFallbackUserId()
+    public void CaptureTransaction_AttachmentWithAddToTransactionsTrue_IncludedInEnvelope()
     {
         // Arrange
+        var transaction = new SentryTransaction("name", "operation")
+        {
+            IsSampled = true,
+            EndTimestamp = DateTimeOffset.Now
+        };
+        var attachment = AttachmentHelper.FakeAttachment("include.txt", addToTransactions: true);
+        var scope = new Scope(_fixture.SentryOptions);
+        scope.AddAttachment(attachment);
+        var sut = _fixture.GetSut();
+
+        // Act
+        sut.CaptureTransaction(transaction, scope, null);
+
+        // Assert
+        sut.Worker.Received(1).EnqueueEnvelope(Arg.Is<Envelope>(envelope =>
+            envelope.Items.Count(item => item.TryGetType() == "attachment") == 1));
+    }
+
+    [Fact]
+    public void CaptureTransaction_AttachmentWithAddToTransactionsFalse_ExcludedFromEnvelope()
+    {
+        // Arrange
+        var transaction = new SentryTransaction("name", "operation")
+        {
+            IsSampled = true,
+            EndTimestamp = DateTimeOffset.Now
+        };
+        var scope = new Scope(_fixture.SentryOptions);
+        scope.AddAttachment(AttachmentHelper.FakeAttachment("exclude.txt")); // default: AddToTransactions = false
+        var sut = _fixture.GetSut();
+
+        // Act
+        sut.CaptureTransaction(transaction, scope, null);
+
+        // Assert
+        sut.Worker.Received(1).EnqueueEnvelope(Arg.Is<Envelope>(envelope =>
+            envelope.Items.Count(item => item.TryGetType() == "attachment") == 0));
+    }
+
+    [Fact]
+    public void CaptureTransaction_NullAttachmentInHint_DoesNotThrowAndSkipsNull()
+    {
+        // Arrange
+        var transaction = new SentryTransaction("name", "operation")
+        {
+            IsSampled = true,
+            EndTimestamp = DateTimeOffset.Now
+        };
+        var scope = new Scope(_fixture.SentryOptions);
+        var sut = _fixture.GetSut();
+
+        // A null entry in the hint's attachments must not crash transaction capture.
+        var hint = new SentryHint();
+        hint.Attachments.Add(null!);
+        hint.Attachments.Add(AttachmentHelper.FakeAttachment("include.txt", addToTransactions: true));
+
+        // Act
+        var capture = () => sut.CaptureTransaction(transaction, scope, hint);
+
+        // Assert
+        capture.Should().NotThrow();
+        sut.Worker.Received(1).EnqueueEnvelope(Arg.Is<Envelope>(envelope =>
+            envelope.Items.Count(item => item.TryGetType() == "attachment") == 1));
+    }
+
+    [SkippableFact]
+    public void CaptureTransaction_UserIsNull_SetsFallbackUserId()
+    {
+#if NET5_0_OR_GREATER
+        Skip.If(System.OperatingSystem.IsAndroid() || System.OperatingSystem.IsIOS(),
+            $"On mobile, User.Id is set by {nameof(GlobalRootScopeIntegration)} at startup, not the enricher.");
+#endif
+        // Arrange
+        // In global mode the userid gets set at app startup via the GlobalRootScopeIntegration, rather than by an
+        // enricher during capture... so this functionality in SentryClient only works when IsGlobalModeEnabled is false
+        _fixture.SentryOptions.IsGlobalModeEnabled = false;
         var transaction = new SentryTransaction("name", "operation")
         {
             IsSampled = true,
@@ -1256,6 +1799,42 @@ public partial class SentryClientTests : IDisposable
 
         // Assert
         processor.Received(1).Process(Arg.Any<SentryTransaction>(), Arg.Any<SentryHint>());
+    }
+
+    [Fact]
+    public void CaptureTransaction_MultipleTransactionProcessors_EachReceivesThePreviousResult()
+    {
+        // Arrange
+        var first = Substitute.For<ISentryTransactionProcessor>();
+        var second = Substitute.For<ISentryTransactionProcessor>();
+        var replacement = new SentryTransaction("replaced by first", "operation")
+        {
+            IsSampled = true,
+            EndTimestamp = DateTimeOffset.Now
+        };
+        first.Process(Arg.Any<SentryTransaction>()).Returns(replacement);
+        second.Process(Arg.Any<SentryTransaction>()).Returns(callInfo => callInfo.Arg<SentryTransaction>());
+        _fixture.SentryOptions.AddTransactionProcessor(first);
+        _fixture.SentryOptions.AddTransactionProcessor(second);
+
+        var transaction = new SentryTransaction("original", "operation")
+        {
+            IsSampled = true,
+            EndTimestamp = DateTimeOffset.Now
+        };
+
+        Envelope envelope = null;
+        _fixture.BackgroundWorker.EnqueueEnvelope(Arg.Do<Envelope>(arg => envelope = arg)).Returns(true);
+
+        // Act
+        _fixture.GetSut().CaptureTransaction(transaction);
+
+        // Assert
+        second.Received(1).Process(replacement);
+        envelope.Should().NotBeNull();
+        var sent = envelope.Items.Select(i => i.Payload).OfType<JsonSerializable>()
+            .Select(p => p.Source).OfType<SentryTransaction>().Single();
+        sent.Name.Should().Be("replaced by first");
     }
 
     [Fact]
@@ -1313,6 +1892,109 @@ public partial class SentryClientTests : IDisposable
         // 1 for each span + one for the root transaction / span
         var expectedDroppedSpanCount = transaction.Spans.Count + 1;
         _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(reason, DataCategory.Span, expectedDroppedSpanCount);
+    }
+
+    [Fact]
+    public void CaptureTransaction_TransactionProcessorThrows_DropsTransactionAndRecordsDiscard()
+    {
+        // Arrange
+        var processor = Substitute.For<ISentryTransactionProcessorWithHint>();
+        processor.Process(Arg.Any<SentryTransaction>(), Arg.Any<SentryHint>()).Throws(new InvalidOperationException());
+        _fixture.SentryOptions.AddTransactionProcessor(processor);
+
+        var hub = Substitute.For<IHub>();
+        var transaction = new TransactionTracer(hub, "test name", "test operation");
+        transaction.StartChild("span1");
+        transaction.StartChild("span2");
+        transaction.EndTimestamp = DateTimeOffset.Now; // finished
+
+        // Act
+        _fixture.GetSut().CaptureTransaction(new SentryTransaction(transaction));
+
+        // Assert
+        _fixture.BackgroundWorker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+        var reason = DiscardReason.CallbackError;
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(reason, DataCategory.Transaction);
+        var expectedDroppedSpanCount = transaction.Spans.Count + 1;
+        _fixture.ClientReportRecorder.Received(1).RecordDiscardedEvent(reason, DataCategory.Span, expectedDroppedSpanCount);
+    }
+
+    [Fact]
+    public void CaptureTransaction_DelegateTransactionProcessorThrows_DropsTransactionAndRecordsDiscard()
+    {
+        // Arrange
+        var scope = new Scope(_fixture.SentryOptions);
+        scope.AddTransactionProcessor(_ => throw new InvalidOperationException());
+
+        var tracer = new TransactionTracer(Substitute.For<IHub>(), "test name", "test operation")
+        {
+            EndTimestamp = DateTimeOffset.Now // finished
+        };
+        var transaction = new SentryTransaction(tracer) { IsSampled = true };
+
+        // Act
+        _fixture.GetSut().CaptureTransaction(transaction, scope, null);
+
+        // Assert
+        _ = _fixture.BackgroundWorker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.Received(1)
+            .RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Transaction);
+        _fixture.ClientReportRecorder.Received(1)
+            .RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Span, transaction.Spans.Count + 1);
+    }
+
+    [Fact]
+    public void CaptureTransaction_SdkTransactionProcessorThrows_SendsTransactionWithoutDiscard()
+    {
+        // Arrange
+        var exception = new InvalidOperationException("processor failed");
+        var sdkProcessor = Substitute.For<ISentryTransactionProcessor, ISdkProcessor>();
+        sdkProcessor.Process(Arg.Any<SentryTransaction>()).Throws(exception);
+        _fixture.SentryOptions.AddTransactionProcessor(sdkProcessor);
+        _fixture.SentryOptions.AddDiagnosticLoggerSubstitute();
+
+        var tracer = new TransactionTracer(Substitute.For<IHub>(), "test name", "test operation")
+        {
+            EndTimestamp = DateTimeOffset.Now // finished
+        };
+        var transaction = new SentryTransaction(tracer) { IsSampled = true };
+
+        // Act
+        _fixture.GetSut().CaptureTransaction(transaction);
+
+        // Assert
+        _ = _fixture.BackgroundWorker.Received(1).EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.DidNotReceive()
+            .RecordDiscardedEvent(Arg.Any<DiscardReason>(), Arg.Any<DataCategory>(), Arg.Any<int>());
+        _fixture.SentryOptions.ReceivedLogError(exception, "Transaction processor {0} threw an exception. Continuing with the remaining processors.");
+    }
+
+    [Fact]
+    public void CaptureTransaction_BeforeSendTransactionThrows_DropsTransactionAndRecordsDiscard()
+    {
+        // Arrange
+        var exception = new InvalidOperationException("callback failed");
+        _fixture.SentryOptions.SetBeforeSendTransaction((_, _) => throw exception);
+        _fixture.SentryOptions.AddDiagnosticLoggerSubstitute();
+
+        var hub = Substitute.For<IHub>();
+        var tracer = new TransactionTracer(hub, "test name", "test operation");
+        tracer.StartChild("span1");
+        tracer.StartChild("span2");
+        tracer.EndTimestamp = DateTimeOffset.Now; // finished
+        var transaction = new SentryTransaction(tracer) { IsSampled = true };
+
+        // Act
+        _fixture.GetSut().CaptureTransaction(transaction);
+
+        // Assert
+        _ = _fixture.BackgroundWorker.DidNotReceive().EnqueueEnvelope(Arg.Any<Envelope>());
+        _fixture.ClientReportRecorder.Received(1)
+            .RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Transaction);
+        _fixture.ClientReportRecorder.Received(1)
+            .RecordDiscardedEvent(DiscardReason.CallbackError, DataCategory.Span, transaction.Spans.Count + 1);
+        _fixture.SentryOptions.ReceivedLogError(exception, "The BeforeSendTransaction callback threw an exception. The transaction will be dropped.");
+        transaction.Breadcrumbs.Should().BeEmpty();
     }
 
     [Fact]
@@ -1448,6 +2130,22 @@ public partial class SentryClientTests : IDisposable
         Assert.NotNull(actualCheckIn);
         Assert.Equal(_fixture.SentryOptions.Release, actualCheckIn.Release);
         Assert.Equal(_fixture.SentryOptions.Environment, actualCheckIn.Environment);
+    }
+
+    [Fact]
+    public void CaptureCheckIn_ScopeOverridesEnvironment_CheckInHasScopeEnvironment()
+    {
+        _fixture.SentryOptions.Environment = "default";
+        var scope = new Scope(_fixture.SentryOptions) { Environment = "override" };
+        Envelope envelope = null;
+        var sut = _fixture.GetSut();
+        sut.Worker.EnqueueEnvelope(Arg.Do<Envelope>(e => envelope = e));
+
+        sut.CaptureCheckIn("my-monitor", CheckInStatus.InProgress, scope: scope);
+
+        var actualCheckIn = (SentryCheckIn)(envelope.Items[0].Payload as JsonSerializable)?.Source;
+        Assert.NotNull(actualCheckIn);
+        Assert.Equal("override", actualCheckIn.Environment);
     }
 
     [Fact]
@@ -1715,4 +2413,404 @@ public partial class SentryClientTests : IDisposable
         // Assert
         _fixture.SessionManager.Received().MarkSessionAsUnhandled();
     }
+
+    [Fact]
+    public void CaptureException_Handled_ReportsError()
+    {
+        // Arrange
+        var client = _fixture.GetSut();
+
+        // Act
+        client.CaptureException(new Exception(), handled: true);
+
+        // Assert
+        _fixture.SessionManager.Received(1).ReportError();
+        _fixture.SessionManager.DidNotReceive().EndSession(SessionEndStatus.Crashed);
+        _fixture.SessionManager.DidNotReceive().MarkSessionAsUnhandled();
+    }
+
+    [Fact]
+    public void CaptureException_UnhandledNonTerminal_MarksSessionUnhandledWithoutEndingIt()
+    {
+        // Arrange
+        var client = _fixture.GetSut();
+
+        // Act
+        client.CaptureException(new Exception(), handled: false, terminal: false);
+
+        // Assert
+        _fixture.SessionManager.Received(1).MarkSessionAsUnhandled();
+        _fixture.SessionManager.DidNotReceive().EndSession(SessionEndStatus.Crashed);
+    }
+
+    [Fact]
+    public void CaptureException_UnhandledTerminal_EndsSessionAsCrashed()
+    {
+        // Arrange
+        var client = _fixture.GetSut();
+
+        // Act
+        client.CaptureException(new Exception(), handled: false, terminal: true);
+
+        // Assert
+        _fixture.SessionManager.Received(1).EndSession(SessionEndStatus.Crashed);
+        _fixture.SessionManager.DidNotReceive().MarkSessionAsUnhandled();
+    }
+
+    [Fact]
+    public void CaptureException_UnhandledWithoutTerminalArgument_DoesNotEndSessionAsCrashed()
+    {
+        // This is the behaviour change the terminal parameter exists for: a manual unhandled capture
+        // must not dent the crash-free-sessions rate when nothing actually crashed.
+
+        // Arrange
+        var client = _fixture.GetSut();
+
+        // Act
+        client.CaptureException(new Exception(), handled: false);
+
+        // Assert
+        _fixture.SessionManager.Received(1).MarkSessionAsUnhandled();
+        _fixture.SessionManager.DidNotReceive().EndSession(SessionEndStatus.Crashed);
+    }
+
+    private (SentryEvent Event, SentryPropagationContext PropagationContext) ReplayEventFixture(
+        SentryId? activeReplayId, bool withException = true)
+    {
+        var activeSession = Substitute.For<IReplaySession>();
+        activeSession.ActiveReplayId.Returns(activeReplayId);
+        var propagationContext = new SentryPropagationContext();
+        var @event = new SentryEvent
+        {
+            DynamicSamplingContext = propagationContext.GetOrCreateDynamicSamplingContext(_fixture.SentryOptions, activeSession)
+        };
+        if (withException)
+        {
+            @event.SentryExceptions = [new SentryException { Type = "InvalidOperationException", Value = "test" }];
+        }
+
+        return (@event, propagationContext);
+    }
+
+    private static object TraceHeader(Envelope envelope) => envelope.Header["trace"];
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionCapturesReplay_SetsReplayIdOnEventOnly()
+    {
+        var capturedReplayId = SentryId.Create();
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns(capturedReplayId);
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var (@event, propagationContext) = ReplayEventFixture(activeReplayId: null);
+        Envelope envelope = null;
+        _fixture.BackgroundWorker.EnqueueEnvelope(Arg.Do<Envelope>(e => envelope = e));
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        replaySession.Received(1).CaptureReplay(@event);
+        var trace = TraceHeader(envelope).Should().BeAssignableTo<IReadOnlyDictionary<string, string>>().Subject;
+        trace["replay_id"].Should().Be(capturedReplayId.ToString());
+        propagationContext.DynamicSamplingContext!.Items.Should().NotContainKey("replay_id");
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionCapturesNoReplay_RemovesReplayIdFromEventOnly()
+    {
+        var activeReplayId = SentryId.Create();
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns((SentryId?)null);
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var (@event, propagationContext) = ReplayEventFixture(activeReplayId);
+        Envelope envelope = null;
+        _fixture.BackgroundWorker.EnqueueEnvelope(Arg.Do<Envelope>(e => envelope = e));
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        replaySession.Received(1).CaptureReplay(@event);
+        var trace = TraceHeader(envelope).Should().BeAssignableTo<IReadOnlyDictionary<string, string>>().Subject;
+        trace.Should().NotContainKey("replay_id");
+        trace["trace_id"].Should().Be(propagationContext.TraceId.ToString());
+        propagationContext.DynamicSamplingContext!.Items["replay_id"].Should().Be(activeReplayId.ToString());
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionThrows_SendsEventWithoutChangingDsc()
+    {
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns(_ => throw new InvalidOperationException("replay failed"));
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var (@event, propagationContext) = ReplayEventFixture(SentryId.Create());
+        Envelope envelope = null;
+        _fixture.BackgroundWorker.EnqueueEnvelope(Arg.Do<Envelope>(e => envelope = e));
+
+        var id = _fixture.GetSut().CaptureEvent(@event);
+
+        id.Should().Be(@event.EventId);
+        envelope.Should().NotBeNull();
+        @event.DynamicSamplingContext.Should().BeSameAs(propagationContext.DynamicSamplingContext);
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionCapturesEmptyId_RemovesReplayIdFromEventOnly()
+    {
+        var activeReplayId = SentryId.Create();
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns(SentryId.Empty);
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var (@event, propagationContext) = ReplayEventFixture(activeReplayId);
+        Envelope envelope = null;
+        _fixture.BackgroundWorker.EnqueueEnvelope(Arg.Do<Envelope>(e => envelope = e));
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        var trace = TraceHeader(envelope).Should().BeAssignableTo<IReadOnlyDictionary<string, string>>().Subject;
+        trace.Should().NotContainKey("replay_id");
+        propagationContext.DynamicSamplingContext!.Items["replay_id"].Should().Be(activeReplayId.ToString());
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionWithoutException_DoesNotCaptureReplay()
+    {
+        var activeReplayId = SentryId.Create();
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.ActiveReplayId.Returns(activeReplayId);
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var (@event, propagationContext) = ReplayEventFixture(activeReplayId, withException: false);
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        replaySession.DidNotReceive().CaptureReplay(Arg.Any<SentryEvent>());
+        @event.DynamicSamplingContext.Should().BeSameAs(propagationContext.DynamicSamplingContext);
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionWithoutException_SetsActiveReplayIdOnEventOnly()
+    {
+        var activeReplayId = SentryId.Create();
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.ActiveReplayId.Returns(activeReplayId);
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var (@event, propagationContext) = ReplayEventFixture(SentryId.Create(), withException: false);
+        var staleReplayId = propagationContext.DynamicSamplingContext!.Items["replay_id"];
+        Envelope envelope = null;
+        _fixture.BackgroundWorker.EnqueueEnvelope(Arg.Do<Envelope>(e => envelope = e));
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        var trace = TraceHeader(envelope).Should().BeAssignableTo<IReadOnlyDictionary<string, string>>().Subject;
+        trace["replay_id"].Should().Be(activeReplayId.ToString());
+        propagationContext.DynamicSamplingContext!.Items["replay_id"].Should().Be(staleReplayId);
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionWithoutExceptionNoActiveReplay_RemovesStaleReplayIdFromEventOnly()
+    {
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.ActiveReplayId.Returns((SentryId?)null);
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var (@event, propagationContext) = ReplayEventFixture(SentryId.Create(), withException: false);
+        var staleReplayId = propagationContext.DynamicSamplingContext!.Items["replay_id"];
+        Envelope envelope = null;
+        _fixture.BackgroundWorker.EnqueueEnvelope(Arg.Do<Envelope>(e => envelope = e));
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        var trace = TraceHeader(envelope).Should().BeAssignableTo<IReadOnlyDictionary<string, string>>().Subject;
+        trace.Should().NotContainKey("replay_id");
+        propagationContext.DynamicSamplingContext!.Items["replay_id"].Should().Be(staleReplayId);
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionEventDroppedByBeforeSend_DoesNotCaptureReplay()
+    {
+        var replaySession = Substitute.For<IReplaySession>();
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        _fixture.SentryOptions.SetBeforeSend((_, _) => null);
+        var (@event, _) = ReplayEventFixture(activeReplayId: null);
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        replaySession.DidNotReceive().CaptureReplay(Arg.Any<SentryEvent>());
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionEventSampledOut_DoesNotCaptureReplay()
+    {
+        var replaySession = Substitute.For<IReplaySession>();
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        _fixture.SentryOptions.SampleRate = float.Epsilon;
+        var (@event, _) = ReplayEventFixture(activeReplayId: null);
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        replaySession.DidNotReceive().CaptureReplay(Arg.Any<SentryEvent>());
+    }
+
+    private (Scope Scope, TransactionTracer Transaction) ReplayTransactionFixture(SentryId? transactionReplayId)
+    {
+        var activeSession = Substitute.For<IReplaySession>();
+        activeSession.ActiveReplayId.Returns(transactionReplayId);
+        var transaction = new TransactionTracer(Substitute.For<IHub>(), "name", "operation")
+        {
+            DynamicSamplingContext = new SentryPropagationContext().GetOrCreateDynamicSamplingContext(_fixture.SentryOptions, activeSession)
+        };
+        var scope = new Scope(_fixture.SentryOptions) { Transaction = transaction };
+        return (scope, transaction);
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionCapturesReplayInTransaction_SetsReplayIdOnTransactionCopy()
+    {
+        var capturedReplayId = SentryId.Create();
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns(capturedReplayId);
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var (scope, transaction) = ReplayTransactionFixture(transactionReplayId: null);
+        var originalDsc = transaction.DynamicSamplingContext;
+        var (@event, _) = ReplayEventFixture(activeReplayId: null);
+
+        _ = _fixture.GetSut().CaptureEvent(@event, scope);
+
+        transaction.DynamicSamplingContext.Should().NotBeSameAs(originalDsc);
+        transaction.DynamicSamplingContext!.Items["replay_id"].Should().Be(capturedReplayId.ToString());
+        originalDsc!.Items.Should().NotContainKey("replay_id");
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionCapturesReplayInUnsampledTransaction_SetsReplayIdOnTransactionCopy()
+    {
+        var capturedReplayId = SentryId.Create();
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns(capturedReplayId);
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var inactiveSession = Substitute.For<IReplaySession>();
+        inactiveSession.ActiveReplayId.Returns((SentryId?)null);
+        var originalDsc = new SentryPropagationContext().GetOrCreateDynamicSamplingContext(_fixture.SentryOptions, inactiveSession);
+        var transaction = new UnsampledTransaction(Substitute.For<IHub>(), new TransactionContext("name", "operation"))
+        {
+            DynamicSamplingContext = originalDsc
+        };
+        var scope = new Scope(_fixture.SentryOptions) { Transaction = transaction };
+        var (@event, _) = ReplayEventFixture(activeReplayId: null);
+
+        _ = _fixture.GetSut().CaptureEvent(@event, scope);
+
+        transaction.DynamicSamplingContext.Should().NotBeSameAs(originalDsc);
+        transaction.DynamicSamplingContext!.Items["replay_id"].Should().Be(capturedReplayId.ToString());
+        originalDsc.Items.Should().NotContainKey("replay_id");
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionCapturesReplayInTransactionWithReplayId_KeepsTransactionDsc()
+    {
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns(SentryId.Create());
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var transactionReplayId = SentryId.Create();
+        var (scope, transaction) = ReplayTransactionFixture(transactionReplayId);
+        var originalDsc = transaction.DynamicSamplingContext;
+        var (@event, _) = ReplayEventFixture(activeReplayId: null);
+
+        _ = _fixture.GetSut().CaptureEvent(@event, scope);
+
+        transaction.DynamicSamplingContext.Should().BeSameAs(originalDsc);
+        originalDsc!.Items["replay_id"].Should().Be(transactionReplayId.ToString());
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionWithoutExceptionInTransaction_KeepsTransactionDsc()
+    {
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.ActiveReplayId.Returns(SentryId.Create());
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var (scope, transaction) = ReplayTransactionFixture(transactionReplayId: null);
+        var originalDsc = transaction.DynamicSamplingContext;
+        var (@event, _) = ReplayEventFixture(activeReplayId: null, withException: false);
+
+        _ = _fixture.GetSut().CaptureEvent(@event, scope);
+
+        transaction.DynamicSamplingContext.Should().BeSameAs(originalDsc);
+        originalDsc!.Items.Should().NotContainKey("replay_id");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CaptureEvent_ReplaySessionCapturesNoReplayInTransaction_KeepsTransactionDsc(bool capturesEmptyId)
+    {
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns(capturesEmptyId ? SentryId.Empty : null);
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var (scope, transaction) = ReplayTransactionFixture(transactionReplayId: null);
+        var originalDsc = transaction.DynamicSamplingContext;
+        var (@event, _) = ReplayEventFixture(activeReplayId: null);
+
+        _ = _fixture.GetSut().CaptureEvent(@event, scope);
+
+        transaction.DynamicSamplingContext.Should().BeSameAs(originalDsc);
+        originalDsc!.Items.Should().NotContainKey("replay_id");
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionCapturesReplayInFrozenTransaction_KeepsEmptyTransactionDsc()
+    {
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns(SentryId.Create());
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var frozenDsc = DynamicSamplingContext.Empty();
+        var transaction = new TransactionTracer(Substitute.For<IHub>(), "name", "operation") { DynamicSamplingContext = frozenDsc };
+        var scope = new Scope(_fixture.SentryOptions) { Transaction = transaction };
+        var (@event, _) = ReplayEventFixture(activeReplayId: null);
+
+        _ = _fixture.GetSut().CaptureEvent(@event, scope);
+
+        transaction.DynamicSamplingContext.Should().BeSameAs(frozenDsc);
+        frozenDsc.IsEmpty.Should().BeTrue();
+    }
+
+    [Fact]
+    public void CaptureEvent_ReplaySessionCapturesReplayForEventWithEmptyDsc_SendsNoReplayId()
+    {
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns(SentryId.Create());
+        _fixture.SentryOptions.ReplaySession = replaySession;
+        var frozenDsc = DynamicSamplingContext.Empty();
+        var (@event, _) = ReplayEventFixture(activeReplayId: null);
+        @event.DynamicSamplingContext = frozenDsc;
+        Envelope envelope = null;
+        _fixture.BackgroundWorker.EnqueueEnvelope(Arg.Do<Envelope>(e => envelope = e));
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        var trace = TraceHeader(envelope).Should().BeAssignableTo<IReadOnlyDictionary<string, string>>().Subject;
+        trace.Should().NotContainKey("replay_id");
+        @event.DynamicSamplingContext.Should().BeSameAs(frozenDsc);
+    }
+
+#if !__ANDROID__ && !__IOS__
+    [Fact]
+    public void CaptureEvent_NoReplaySession_KeepsEventDsc()
+    {
+        var (@event, propagationContext) = ReplayEventFixture(SentryId.Create());
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        @event.DynamicSamplingContext.Should().BeSameAs(propagationContext.DynamicSamplingContext);
+    }
+#else
+    [Fact]
+    public void CaptureEvent_NoReplaySessionNoNativeReplay_RemovesReplayIdFromEventOnly()
+    {
+        var staleReplayId = SentryId.Create();
+        var (@event, propagationContext) = ReplayEventFixture(staleReplayId);
+        Envelope envelope = null;
+        _fixture.BackgroundWorker.EnqueueEnvelope(Arg.Do<Envelope>(e => envelope = e));
+
+        _ = _fixture.GetSut().CaptureEvent(@event);
+
+        var trace = TraceHeader(envelope).Should().BeAssignableTo<IReadOnlyDictionary<string, string>>().Subject;
+        trace.Should().NotContainKey("replay_id");
+        propagationContext.DynamicSamplingContext!.Items["replay_id"].Should().Be(staleReplayId.ToString());
+    }
+#endif
 }

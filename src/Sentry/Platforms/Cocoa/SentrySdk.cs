@@ -12,9 +12,7 @@ public static partial class SentrySdk
     {
         options.LogDebug("Initializing native SDK");
 
-        // Set default release and distribution
-        options.Release ??= GetDefaultReleaseString();
-        options.Distribution ??= GetDefaultDistributionString();
+        var defaults = options.ScopeDefaults;
 
         // Set options for the Cocoa SDK
         var nativeOptions = new SentryCocoaSdkOptions();
@@ -31,16 +29,13 @@ public static partial class SentrySdk
         nativeOptions.MaxAttachmentSize = (nuint)options.MaxAttachmentSize;
         nativeOptions.MaxBreadcrumbs = (nuint)options.MaxBreadcrumbs;
         nativeOptions.MaxCacheItems = (nuint)options.MaxCacheItems;
-        nativeOptions.ReleaseName = options.Release;
+        nativeOptions.ReleaseName = defaults.Release;
         nativeOptions.SampleRate = options.SampleRate;
         nativeOptions.SendClientReports = options.SendClientReports;
-        nativeOptions.SendDefaultPii = options.SendDefaultPii;
+        ApplyDataCollection(options, nativeOptions);
         nativeOptions.SessionTrackingIntervalMillis = (nuint)options.AutoSessionTrackingInterval.TotalMilliseconds;
 
-        if (options.Environment is { } environment)
-        {
-            nativeOptions.Environment = environment;
-        }
+        nativeOptions.Environment = defaults.Environment;
 
         // These options are not available in the Sentry Cocoa SDK
         // nativeOptions.? = options.InitCacheFlushTimeout;
@@ -50,8 +45,9 @@ public static partial class SentrySdk
         // NOTE: options.CacheDirectoryPath - No option for this in Sentry Cocoa, but caching is still enabled
         // https://github.com/getsentry/sentry-cocoa/issues/1051
 
-        // NOTE: Tags in options.DefaultTags should not be passed down, because we already call SetTag on each
-        //       one when sending events, which is relayed through the scope observer.
+        // NOTE: options.DefaultTags are forwarded to the scope observer in SentrySdk.InitHub so the
+        //       Cocoa SDK attaches them to native crashes. The Enricher continues to apply them to
+        //       managed events at send time.
 
         if (options.BeforeBreadcrumbInternal is { } beforeBreadcrumb)
         {
@@ -61,7 +57,17 @@ public static partial class SentrySdk
                 // See https://github.com/getsentry/sentry-cocoa/issues/2325
                 var hint = new SentryHint();
                 var breadcrumb = b.ToBreadcrumb(options.DiagnosticLogger);
-                var result = beforeBreadcrumb(breadcrumb, hint)?.ToCocoaBreadcrumb();
+
+                CocoaSdk.SentryObjCBreadcrumb? result;
+                try
+                {
+                    result = beforeBreadcrumb(breadcrumb, hint)?.ToCocoaBreadcrumb();
+                }
+                catch (Exception ex)
+                {
+                    options.LogError(ex, "Cocoa BeforeBreadcrumb callback failed.");
+                    result = null;
+                }
 
                 // Note: Nullable result is allowed but delegate is generated incorrectly
                 // See https://github.com/xamarin/xamarin-macios/issues/15299#issuecomment-1201863294
@@ -79,7 +85,16 @@ public static partial class SentrySdk
                 nativeOptions.TracesSampler = cocoaContext =>
                 {
                     var context = cocoaContext.ToTransactionSamplingContext();
-                    var result = tracesSampler(context);
+                    double? result;
+                    try
+                    {
+                        result = tracesSampler(context);
+                    }
+                    catch (Exception ex)
+                    {
+                        options.LogError(ex, "TracesSampler callback failed.");
+                        result = null;
+                    }
 
                     // Note: Nullable result is allowed but delegate is generated incorrectly
                     // See https://github.com/xamarin/xamarin-macios/issues/15299#issuecomment-1201863294
@@ -114,13 +129,13 @@ public static partial class SentrySdk
         nativeOptions.AttachScreenshot = options.Native.AttachScreenshot;
         nativeOptions.AppHangTimeoutInterval = options.Native.AppHangTimeoutInterval.TotalSeconds;
         nativeOptions.IdleTimeout = options.Native.IdleTimeout.TotalSeconds;
-        nativeOptions.Dist = options.Distribution;
+        nativeOptions.Dist = defaults.Distribution;
         nativeOptions.EnableAppHangTracking = options.Native.EnableAppHangTracking;
-        nativeOptions.EnableAppHangTrackingV2 = options.Native.EnableAppHangTrackingV2;
         nativeOptions.EnableAutoBreadcrumbTracking = options.Native.EnableAutoBreadcrumbTracking;
         nativeOptions.EnableAutoPerformanceTracing = options.Native.EnableAutoPerformanceTracing;
         nativeOptions.EnableCoreDataTracing = options.Native.EnableCoreDataTracing;
         nativeOptions.EnableFileIOTracing = options.Native.EnableFileIOTracing;
+        nativeOptions.EnableMemoryIntrospection = options.Native.EnableMemoryIntrospection;
         nativeOptions.EnableNetworkBreadcrumbs = options.Native.EnableNetworkBreadcrumbs;
         nativeOptions.EnableNetworkTracking = options.Native.EnableNetworkTracking;
 #pragma warning disable CS0618 // Type or member is obsolete
@@ -134,8 +149,7 @@ public static partial class SentrySdk
         // StitchAsyncCode removed from Cocoa SDK in 8.6.0 with https://github.com/getsentry/sentry-cocoa/pull/2973
         // nativeOptions.StitchAsyncCode = options.Native.StitchAsyncCode;
 
-        // In-App Excludes and Includes to be passed to the Cocoa SDK
-        options.Native.InAppExcludes?.ForEach(x => nativeOptions.AddInAppExclude(x));
+        // In-App Includes to be passed to the Cocoa SDK
         options.Native.InAppIncludes?.ForEach(x => nativeOptions.AddInAppInclude(x));
 
         // These options are intentionally not expose or modified
@@ -152,13 +166,9 @@ public static partial class SentrySdk
             options.AutoSessionTracking = false;
             nativeOptions.EnableAutoSessionTracking = true;
 
-            // SDK users must explicitly opt-in to Session Replay in unreliable environments
-            nativeOptions.Experimental.EnableSessionReplayInUnreliableEnvironment =
-                options.Native.ExperimentalOptions.SessionReplay.EnableSessionReplayInUnreliableEnvironment;
-
             var sessionSampleRate = (float)(options.Native.ExperimentalOptions.SessionReplay.SessionSampleRate ?? 0f);
             var onErrorSampleRate = (float)(options.Native.ExperimentalOptions.SessionReplay.OnErrorSampleRate ?? 0f);
-            var cocoaReplayOptions = new Sentry.CocoaSdk.SentryReplayOptions();
+            var cocoaReplayOptions = new Sentry.CocoaSdk.SentryObjCReplayOptions();
             cocoaReplayOptions.SessionSampleRate = sessionSampleRate;
             cocoaReplayOptions.OnErrorSampleRate = onErrorSampleRate;
             cocoaReplayOptions.MaskAllText = options.Native.ExperimentalOptions.SessionReplay.MaskAllText;
@@ -169,7 +179,7 @@ public static partial class SentrySdk
         }
 
         // Set hybrid SDK name
-        SentryCocoaHybridSdk.SetSdkName("sentry.cocoa.dotnet");
+        SentryCocoaHybridSdk.Internal.Sdk.Name = "sentry.cocoa.dotnet";
 
         // Now initialize the Cocoa SDK
         SentryCocoaSdk.StartWithOptions(nativeOptions);
@@ -188,7 +198,11 @@ public static partial class SentrySdk
         // TODO: Pause/Resume
     }
 
-    private static string GetDefaultReleaseString()
+    // In sentry-cocoa 10, dataCollection.userInfo replaces sendDefaultPii and defaults to true, so always set it.
+    internal static void ApplyDataCollection(SentryOptions options, SentryCocoaSdkOptions nativeOptions) =>
+        nativeOptions.SendDefaultPii = options.DataCollectionResolver.UserInfo;
+
+    internal static string GetDefaultReleaseString()
     {
         var packageName = GetBundleValue("CFBundleIdentifier");
         var packageVersion = GetBundleValue("CFBundleShortVersionString");
@@ -197,24 +211,25 @@ public static partial class SentrySdk
         return $"{packageName}@{packageVersion}+{buildVersion}";
     }
 
-    private static string GetDefaultDistributionString() => GetBundleValue("CFBundleVersion");
+    internal static string GetDefaultDistributionString() => GetBundleValue("CFBundleVersion");
 
-    private static string GetBundleValue(string key) => NSBundle.MainBundle.ObjectForInfoDictionary(key).ToString();
+    private static string GetBundleValue(string key) =>
+        NSBundle.MainBundle.ObjectForInfoDictionary(key)?.ToString() ?? string.Empty;
 
-    private static CocoaSdk.SentryHttpStatusCodeRange[] GetFailedRequestStatusCodes(IList<HttpStatusCodeRange> httpStatusCodeRanges)
+    private static CocoaSdk.SentryObjCHttpStatusCodeRange[] GetFailedRequestStatusCodes(IList<HttpStatusCodeRange> httpStatusCodeRanges)
     {
-        var nativeRanges = new CocoaSdk.SentryHttpStatusCodeRange[httpStatusCodeRanges.Count];
+        var nativeRanges = new CocoaSdk.SentryObjCHttpStatusCodeRange[httpStatusCodeRanges.Count];
         for (var i = 0; i < httpStatusCodeRanges.Count; i++)
         {
             var range = httpStatusCodeRanges[i];
-            nativeRanges[i] = new CocoaSdk.SentryHttpStatusCodeRange(range.Start, range.End);
+            nativeRanges[i] = new CocoaSdk.SentryObjCHttpStatusCodeRange(range.Start, range.End);
         }
 
         return nativeRanges;
     }
 
     [DebuggerStepThrough]
-    internal static CocoaSdk.SentryEvent? ProcessOnBeforeSend(SentryOptions options, CocoaSdk.SentryEvent evt)
+    internal static CocoaSdk.SentryObjCEvent? ProcessOnBeforeSend(SentryOptions options, CocoaSdk.SentryObjCEvent evt)
         => ProcessOnBeforeSend(options, evt, CurrentHub);
 
     /// <summary>
@@ -225,7 +240,7 @@ public static partial class SentrySdk
     /// The managed exception is what a .NET developer would expect, and it is sent by the Sentry.NET SDK
     /// But we also get a native SIGABRT since it crashed the application, which is sent by the Sentry Cocoa SDK.
     /// </summary>
-    private static bool SuppressNativeCrash(SentryOptions options, CocoaSdk.SentryEvent evt)
+    private static bool SuppressNativeCrash(SentryOptions options, CocoaSdk.SentryObjCEvent evt)
     {
         // There should only be one exception on the event in this case
         if ((options.Native.SuppressSignalAborts || options.Native.SuppressExcBadAccess) && evt.Exceptions?.Length == 1)
@@ -264,7 +279,7 @@ public static partial class SentrySdk
     /// This overload allows us to inject an IHub for testing. During normal execution, the CurrentHub is used.
     /// However, since this class is static, there's no easy alternative way to inject this when executing tests.
     /// </summary>
-    internal static CocoaSdk.SentryEvent? ProcessOnBeforeSend(SentryOptions options, CocoaSdk.SentryEvent evt, IHub hub)
+    internal static CocoaSdk.SentryObjCEvent? ProcessOnBeforeSend(SentryOptions options, CocoaSdk.SentryObjCEvent evt, IHub hub)
     {
         // Redundant native crash events must be suppressed even if the SDK is
         // disabled (or not yet fully initialized) to avoid sending duplicates.
@@ -287,7 +302,7 @@ public static partial class SentrySdk
             // Normally the event processors would be invoked by the SentryClient, but the Cocoa SDK has its own client,
             // so we need to manually invoke any managed event processors here to apply them to Native events.
             var manualProcessors = GetEventProcessors(hub)
-                .Where(p => p is not MainSentryEventProcessor)
+                .Where(p => p is not ISdkProcessor)
                 .ToArray();
             if (manualProcessors.Length == 0 && options.BeforeSendInternal is null)
             {
@@ -295,7 +310,8 @@ public static partial class SentrySdk
             }
 
             var sentryEvent = evt.ToSentryEvent();
-            if (SentryEventHelper.ProcessEvent(sentryEvent, manualProcessors, null, options) is not { } processedEvent)
+            if (SentryEventHelper.ProcessEvent(sentryEvent, manualProcessors, null, options, DataCategory.Error)
+                is not { } processedEvent)
             {
                 return null;
             }
@@ -314,7 +330,7 @@ public static partial class SentrySdk
         catch (Exception ex)
         {
             options.LogError(ex, "Error running managed event processors for native event");
-            return evt;
+            return null;
         }
 
         static IEnumerable<ISentryEventProcessor> GetEventProcessors(IHub hub)

@@ -1,4 +1,9 @@
+// SqlClient's DiagnosticSource integration is not supported on .NET Framework.
+// See: https://github.com/dotnet/SqlClient/issues/1529#issuecomment-1063166442
+#if !NETFRAMEWORK
+
 using Sentry.Extensibility;
+using Sentry.Internal.DataCollection;
 using Sentry.Internal.Extensions;
 
 namespace Sentry.Internal.DiagnosticSource;
@@ -206,7 +211,10 @@ internal class SentrySqlListener : IObserver<KeyValuePair<string, object?>>
             }
         }
 
-        commandSpan.Description = value.GetStringProperty("Command.CommandText", _options.DiagnosticLogger);
+        var commandText = value.GetStringProperty("Command.CommandText", _options.DiagnosticLogger);
+        commandSpan.Description = _options.DataCollectionResolver.SanitizeDbStatements
+            ? SqlSanitizer.Sanitize(commandText, "mssql")
+            : commandText;
         commandSpan.Finish(spanStatus);
     }
 
@@ -274,3 +282,5 @@ internal class SentrySqlListener : IObserver<KeyValuePair<string, object?>>
         }
     }
 }
+
+#endif

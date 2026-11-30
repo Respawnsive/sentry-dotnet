@@ -1,8 +1,11 @@
 * text=auto
 *.cs text=auto eol=lf diff=csharp
 *.sln text=auto eol=crlf
+*.slnx text=auto eol=lf
 *.sh eol=lf
+.githooks/* eol=lf
 *.ps1 eol=lf
+src/Sentry/Platforms/Native/** eol=lf
 CHANGELOG.md merge=union
 
 

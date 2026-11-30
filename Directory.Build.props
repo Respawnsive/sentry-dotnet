@@ -1,8 +1,8 @@
 <Project>
 
   <PropertyGroup>
-    <VersionPrefix>6.0.0</VersionPrefix>
-    <LangVersion>13</LangVersion>
+    <VersionPrefix>7.1.0</VersionPrefix>
+    <LangVersion>14.0</LangVersion>
     <AccelerateBuildsInVisualStudio>true</AccelerateBuildsInVisualStudio>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <AssemblyOriginatorKeyFile>$(MSBuildThisFileDirectory).assets\Sentry.snk</AssemblyOriginatorKeyFile>
@@ -23,26 +23,37 @@
     <!-- https://learn.microsoft.com/en-us/dotnet/core/compatibility/sdk/8.0/dotnet-restore-audit#version-introduced -->
     <WarningsNotAsErrors>NU1902;NU1903</WarningsNotAsErrors>
 
+    <!--
+      IL2037 ("No members were resolved for ..."). We ship no descriptors of our own so every instance
+      is external.
+
+      Demoted rather than silenced, so it stays visible until MAUI fixes the descriptors.
+    -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);IL2037</WarningsNotAsErrors>
+
+
     <!-- Centralized TFM versions -->
-    <LatestTfm>net10.0</LatestTfm>
-    <PreviousTfm>net9.0</PreviousTfm>
+    <LatestTfm>net11.0</LatestTfm>
+    <PreviousTfm>net10.0</PreviousTfm>
     <OldestTfm>net8.0</OldestTfm>
-    <CurrentTfms>net8.0;net9.0;net10.0</CurrentTfms>
-    <LatestAndroidTfm>net10.0-android36.0</LatestAndroidTfm>
-    <PreviousAndroidTfm>net9.0-android35.0</PreviousAndroidTfm>
-    <LatestIosTfm>net10.0-ios26</LatestIosTfm>
-    <PreviousIosTfm>net9.0-ios18.0</PreviousIosTfm>
-    <LatestMacCatalystTfm>net10.0-maccatalyst26</LatestMacCatalystTfm>
-    <PreviousMacCatalystTfm>net9.0-maccatalyst18.0</PreviousMacCatalystTfm>
-    <PreviousWindowsTfm>net9.0-windows10.0.19041.0</PreviousWindowsTfm>
+    <CurrentTfms>net8.0;net9.0;net10.0;net11.0</CurrentTfms>
+    <LatestAndroidTfm>net11.0-android37.0</LatestAndroidTfm>
+    <PreviousAndroidTfm>net10.0-android36.0</PreviousAndroidTfm>
+    <LatestIosTfm>net11.0-ios27.2</LatestIosTfm>
+    <PreviousIosTfm>net10.0-ios26</PreviousIosTfm>
+    <LatestMacCatalystTfm>net11.0-maccatalyst27.2</LatestMacCatalystTfm>
+    <PreviousMacCatalystTfm>net10.0-maccatalyst26</PreviousMacCatalystTfm>
+    <LatestWindowsTfm>net11.0-windows10.0.19041.0</LatestWindowsTfm>
+    <PreviousWindowsTfm>net10.0-windows10.0.19041.0</PreviousWindowsTfm>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' != 'Release' And '$(VersionSuffix)' == ''">
-    <VersionSuffix>dev</VersionSuffix>
+    <VersionSuffix></VersionSuffix>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(SolutionName)' == '.generated.NoMobile'">
     <NO_MOBILE>true</NO_MOBILE>
+    <ValidateXcodeVersion>false</ValidateXcodeVersion>
   </PropertyGroup>
 
   <!-- NO_MOBILE can be passed in via an environment variable or a build property to disable all mobile targets -->
@@ -61,9 +72,20 @@
   -->
   <PropertyGroup Condition="'$(TargetFramework)' != ''">
     <TargetPlatformIdentifier>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</TargetPlatformIdentifier>
-    <SupportedOSPlatformVersion Condition="'$(TargetPlatformIdentifier)' == 'ios'">13.0</SupportedOSPlatformVersion>
+    <!--
+      Pre-compute the framework identifier/version. The .NET SDK only sets $(TargetFrameworkIdentifier)
+      and $(TargetFrameworkVersion) late (in its own targets), so they're empty during early
+      <PropertyGroup> evaluation. Computing them here (exactly as the SDK does - including the 'v'
+      prefix on the version) makes them usable in both <PropertyGroup> and <ItemGroup> conditions, so
+      our build files can use them consistently instead of $(TargetFramework) string comparisons.
+    -->
+    <TargetFrameworkIdentifier>$([MSBuild]::GetTargetFrameworkIdentifier('$(TargetFramework)'))</TargetFrameworkIdentifier>
+    <TargetFrameworkVersion>v$([MSBuild]::GetTargetFrameworkVersion('$(TargetFramework)'))</TargetFrameworkVersion>
+    <SupportedOSPlatformVersion Condition="'$(TargetPlatformIdentifier)' == 'ios'">15.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="'$(TargetPlatformIdentifier)' == 'maccatalyst'">15.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="'$(TargetPlatformIdentifier)' == 'maccatalyst' And $([MSBuild]::VersionGreaterThanOrEquals($([MSBuild]::GetTargetFrameworkVersion('$(TargetFramework)')), '11.0'))">17.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="'$(TargetPlatformIdentifier)' == 'android'">21.0</SupportedOSPlatformVersion>
+    <SupportedOSPlatformVersion Condition="'$(TargetPlatformIdentifier)' == 'android' And $([MSBuild]::VersionGreaterThanOrEquals($([MSBuild]::GetTargetFrameworkVersion('$(TargetFramework)')), '11.0'))">24.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="'$(TargetPlatformIdentifier)' == 'windows'">10.0.17763.0</SupportedOSPlatformVersion>
     <TargetPlatformMinVersion Condition="'$(TargetPlatformIdentifier)' == 'windows'">10.0.17763.0</TargetPlatformMinVersion>
   </PropertyGroup>
@@ -84,8 +106,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="UnoptimizedAssemblyDetector" Version="0.1.1" PrivateAssets="All" />
-    <PackageReference Include="Roslynator.Analyzers" Version="4.9.0" PrivateAssets="All" />
+    <!-- Stryker's analysis builds don't build project references, so the detector can't open their assemblies -->
+    <PackageReference Include="UnoptimizedAssemblyDetector" Version="0.1.1" PrivateAssets="All" Condition="'$(SkipUnoptimizedAssemblyDetector)' != 'true'" />
+    <PackageReference Include="Roslynator.Analyzers" Version="4.15.0" PrivateAssets="All" />
   </ItemGroup>
 
   <!-- Import the root global usings, except for samples. -->
@@ -99,13 +122,13 @@
 
   <!-- Set the version and local path for Sentry CLI (downloaded in the restore phase of Sentry.csproj) -->
   <PropertyGroup Condition="'$(SolutionName)' != 'Sentry.Unity'">
-    <SentryCLIVersion>2.58.2</SentryCLIVersion>
+    <SentryCLIVersion>3.8.2</SentryCLIVersion>
     <SentryCLIDirectory>$(MSBuildThisFileDirectory)tools\sentry-cli\$(SentryCLIVersion)\</SentryCLIDirectory>
   </PropertyGroup>
 
   <!-- dotnet-gcdump needs net6+ and won't work on mobile. -->
   <PropertyGroup>
-    <PlatformIsLegacy Condition="$(TargetFramework.StartsWith('net4')) or $(TargetFramework.StartsWith('netstandard'))">true</PlatformIsLegacy>
+    <PlatformIsLegacy Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework' Or '$(TargetFrameworkIdentifier)' == '.NETStandard'">true</PlatformIsLegacy>
     <PlatformIsMobile Condition="'$(TargetPlatformIdentifier)' == 'android' or '$(TargetPlatformIdentifier)' == 'ios' or '$(TargetPlatformIdentifier)' == 'maccatalyst'">true</PlatformIsMobile>
     <MemoryDumpSupported Condition="!($(PlatformIsLegacy) == 'true' or $(PlatformIsMobile) == 'true')">true</MemoryDumpSupported>
 
@@ -125,7 +148,4 @@
   <ItemGroup>
     <InternalsVisibleTo Include="DynamicProxyGenAssembly2" PublicKey="0024000004800000940000000602000000240000525341310004000001000100c547cac37abd99c8db225ef2f6c8a3602f3b3606cc9891605d02baa56104f4cfc0734aa39b93bf7852f7d9266654753cc297e7d2edfe0bac1cdcf9f717241550e0a7b191195b7667bb4f64bcb8e2121380fd1d9d46ad2d92d2d15605093924cceaf74c4861eff62abf69b9291ed0a340e113be11e6a7d3113e92484cf7045cc7" />
   </ItemGroup>
-
-  <!-- Definitions that we want available both for local developement and building transitively -->
-  <Import Project="$(MSBuildThisFileDirectory)\src\Sentry\buildTransitive\Sentry.props" />
 </Project>

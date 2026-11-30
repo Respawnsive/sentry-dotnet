@@ -1,6 +1,7 @@
 using OpenTelemetry;
 using Sentry.Extensibility;
 using Sentry.Internal;
+using Sentry.Internal.DataCollection;
 using Sentry.Internal.Extensions;
 using Sentry.Internal.OpenTelemetry;
 
@@ -9,6 +10,10 @@ namespace Sentry.OpenTelemetry;
 /// <summary>
 /// Sentry span processor for Open Telemetry.
 /// </summary>
+/// <remarks>
+/// The span attributes this processor collects don't follow <see cref="SentryOptions.ConfigureDataCollection"/>. It
+/// replaces sensitive URL query values using the default deny list, and sends all other span attributes as they are.
+/// </remarks>
 public class SentrySpanProcessor : BaseProcessor<Activity>
 {
     private readonly IHub _hub;
@@ -19,6 +24,13 @@ public class SentrySpanProcessor : BaseProcessor<Activity>
     // ReSharper disable once MemberCanBePrivate.Global - Used by tests
     internal readonly ConcurrentDictionary<ActivitySpanId, ISpan> _map = new();
     private readonly SentryOptions? _options;
+    private static readonly string[] UrlAttributeKeys =
+    [
+        OtelSemanticConventions.AttributeUrlFull,
+        OtelSemanticConventions.AttributeHttpUrl,
+        OtelSemanticConventions.AttributeHttpTarget,
+    ];
+
     private readonly Lazy<IDictionary<string, object>> _resourceAttributes;
 
     private static readonly long PruningInterval = TimeSpan.FromSeconds(5).Ticks;
@@ -134,13 +146,15 @@ public class SentrySpanProcessor : BaseProcessor<Activity>
         };
 
         var span = parentSpan.StartChild(context);
+        // Fuse the Activity via a WeakReference so _map does not pin it, letting PruneFilteredSpans evict
+        // never-ended spans. #3198 intended weak refs here but SetFused stores the value strongly.
+        SetFusedActivity(span, data);
         if (span is SpanTracer spanTracer)
         {
             spanTracer.Origin = OpenTelemetryOrigin;
             spanTracer.StartTimestamp = data.StartTimeUtc;
             // Used to filter out spans that are not recorded when finishing a transaction.
-            spanTracer.SetFused(data);
-            spanTracer.IsFiltered = () => spanTracer.GetFused<Activity>() is { IsAllDataRequested: false, Recorded: false };
+            spanTracer.IsFiltered = () => GetFusedActivity(spanTracer) is { IsAllDataRequested: false, Recorded: false };
         }
         _map[data.SpanId] = span;
     }
@@ -172,8 +186,12 @@ public class SentrySpanProcessor : BaseProcessor<Activity>
             tracer.Contexts.Trace.Origin = OpenTelemetryOrigin;
             tracer.StartTimestamp = data.StartTimeUtc;
         }
-        _hub.ConfigureScope(static (scope, transaction) => scope.Transaction = transaction, transaction);
-        transaction.SetFused(data);
+        _hub.ConfigureScope(static (scope, transaction) =>
+        {
+            scope.Transaction ??= transaction;
+        }, transaction);
+        // Fuse weakly so _map does not pin the Activity.
+        SetFusedActivity(transaction, data);
         _map[data.SpanId] = transaction;
     }
 
@@ -226,6 +244,8 @@ public class SentrySpanProcessor : BaseProcessor<Activity>
             return;
         }
 
+        FilterUrlQueryAttributes(attributes);
+
         var (operation, description, source) = ParseOtelSpanDescription(data, attributes);
         span.Operation = operation;
         span.Description = description;
@@ -239,6 +259,7 @@ public class SentrySpanProcessor : BaseProcessor<Activity>
             if (statusCode is { } responseStatusCode)
             {
                 transaction.Contexts.Response.StatusCode = responseStatusCode;
+                transaction.SetData(OtelSemanticConventions.AttributeHttpResponseStatusCode, responseStatusCode);
             }
 
             // Use the end timestamp from the activity data.
@@ -300,13 +321,27 @@ public class SentrySpanProcessor : BaseProcessor<Activity>
         foreach (var mappedItem in _map)
         {
             var (spanId, span) = mappedItem;
-            var activity = span.GetFused<Activity>();
-            if (activity is { Recorded: false, IsAllDataRequested: false })
+            var activity = GetFusedActivity(span);
+            // Prune when the activity has been GC'd (weak ref returns null): it can no longer call OnEnd, so
+            // the span would otherwise stay in _map forever.
+            if (activity is null or { Recorded: false, IsAllDataRequested: false })
             {
                 _map.TryRemove(spanId, out _);
             }
         }
     }
+
+    private const string ActivityPropertyName = "Activity";
+
+    // Fuses the Activity onto the span via a WeakReference so _map does not pin it.
+    private static void SetFusedActivity(ISpan span, Activity data) =>
+        span.SetFused(ActivityPropertyName, new WeakReference<Activity>(data));
+
+    // Returns the fused Activity, or null once it has been garbage-collected.
+    private static Activity? GetFusedActivity(ISpan span) =>
+        span.GetFused<WeakReference<Activity>>(ActivityPropertyName) is { } weakRef && weakRef.TryGetTarget(out var activity)
+            ? activity
+            : null;
 
     private bool NeedsPruning()
     {
@@ -384,7 +419,7 @@ public class SentrySpanProcessor : BaseProcessor<Activity>
             {
                 // Per OpenTelemetry spec, client spans use only the method.
                 var description = (attributes.UrlFullAttribute() is { } fullUrl)
-                    ? $"{httpMethod} {fullUrl}"
+                    ? $"{httpMethod} {QueryStringFilter.RemoveQueryAndFragment(fullUrl)}"
                     : httpMethod;
                 return ("http.client", description, TransactionNameSource.Custom);
             }
@@ -398,8 +433,9 @@ public class SentrySpanProcessor : BaseProcessor<Activity>
             if (attributes.TryGetTypedValue(OtelSemanticConventions.AttributeHttpTarget, out string httpTarget))
             {
                 // A target exists.  Use the method and target.  If the target is "/" we can treat it like a route.
-                var source = httpTarget == "/" ? TransactionNameSource.Route : TransactionNameSource.Url;
-                return ("http.server", $"{httpMethod} {httpTarget}", source);
+                var target = QueryStringFilter.RemoveQueryAndFragment(httpTarget);
+                var source = target == "/" ? TransactionNameSource.Route : TransactionNameSource.Url;
+                return ("http.server", $"{httpMethod} {target}", source);
             }
 
             // Some other type of HTTP server span.  Pass it through with the original name.
@@ -460,6 +496,22 @@ public class SentrySpanProcessor : BaseProcessor<Activity>
         }
 
         return otelContext;
+    }
+
+    private static void FilterUrlQueryAttributes(IDictionary<string, object?> attributes)
+    {
+        foreach (var key in UrlAttributeKeys)
+        {
+            if (attributes.TryGetTypedValue(key, out string url))
+            {
+                attributes[key] = QueryStringFilter.FilterUrl(url);
+            }
+        }
+
+        if (attributes.TryGetTypedValue(OtelSemanticConventions.AttributeUrlQuery, out string query))
+        {
+            attributes[OtelSemanticConventions.AttributeUrlQuery] = QueryStringFilter.Filter(query);
+        }
     }
 
     private void GenerateSentryErrorsFromOtelSpan(Activity activity, IDictionary<string, object?> spanAttributes)

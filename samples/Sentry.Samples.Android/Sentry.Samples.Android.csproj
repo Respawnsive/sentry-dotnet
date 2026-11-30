@@ -1,7 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net9.0-android35.0</TargetFramework>
-    <SupportedOSPlatformVersion>21</SupportedOSPlatformVersion>
+    <TargetFramework>net11.0-android37.0</TargetFramework>
+    <SupportedOSPlatformVersion>24</SupportedOSPlatformVersion>
+    <!-- .NET 11 Android turns ReadyToRun on by default; it can't be produced for the
+         Android RIDs here (NETSDK1094/NETSDK1096). Same as Sentry.Samples.Maui. -->
+    <PublishReadyToRun>false</PublishReadyToRun>
     <OutputType>Exe</OutputType>
     <Nullable>enable</Nullable>
     <ApplicationId>io.sentry.dotnet.samples.android</ApplicationId>
@@ -14,12 +17,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Sentry\Sentry.csproj" />
     <Using Include="Android.App.Activity" Alias="Activity" />
-
-    <!--
-      The NuGet package the containing the binding comes with a .targets that sets the ProguardConfiguration
-      Since we're referencing the project itself we're grabbing the ProguardConfiguration from project directly.
-    -->
-    <ProguardConfiguration Include="..\..\src\Sentry.Bindings.Android\sentry-proguard.cfg" />
   </ItemGroup>
 
   <!--

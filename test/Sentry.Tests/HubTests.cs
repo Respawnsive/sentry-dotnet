@@ -71,6 +71,23 @@ public partial class HubTests : IDisposable
     }
 
     [Fact]
+    public void Ctor_NonGlobalModeWithScopeSync_SyncsTraceToObserver()
+    {
+        // Arrange
+        var observer = Substitute.For<IScopeObserver>();
+        _fixture.Options.ScopeObserver = observer;
+        _fixture.Options.EnableScopeSync = true;
+        _fixture.Options.IsGlobalModeEnabled = false;
+
+        // Act
+        using var hub = _fixture.GetSut();
+
+        // Assert
+        var propagationContext = hub.ScopeManager.GetCurrent().Key.PropagationContext;
+        observer.Received(1).SetTrace(propagationContext.TraceId, propagationContext.SpanId);
+    }
+
+    [Fact]
     public void PushAndLockScope_DoesNotAffectOuterScope()
     {
         // Arrange
@@ -314,6 +331,93 @@ public partial class HubTests : IDisposable
     }
 
     [Fact]
+    public void CaptureEvent_ConfigureScope_CurrentScopeNotResynced()
+    {
+        // Arrange
+        var observer = Substitute.For<IScopeObserver>();
+        _fixture.Options.ScopeObserver = observer;
+        _fixture.Options.EnableScopeSync = true;
+        using var hub = _fixture.GetSut();
+        hub.ConfigureScope(s =>
+        {
+            s.AddBreadcrumb("crumb");
+            s.SetTag("tag", "value");
+        });
+        observer.ClearReceivedCalls();
+
+        // Act
+        hub.CaptureEvent(new SentryEvent(), _ => { });
+
+        // Assert
+        observer.ReceivedCalls().Should().BeEmpty();
+    }
+
+    [Fact]
+    public void CaptureEvent_ConfigureScope_ChangesNotSynced()
+    {
+        // Arrange
+        var observer = Substitute.For<IScopeObserver>();
+        _fixture.Options.ScopeObserver = observer;
+        _fixture.Options.EnableScopeSync = true;
+        using var hub = _fixture.GetSut();
+        observer.ClearReceivedCalls();
+
+        // Act
+        hub.CaptureEvent(new SentryEvent(), s =>
+        {
+            s.AddBreadcrumb("crumb");
+            s.SetTag("tag", "value");
+            s.User.Id = "user";
+        });
+
+        // Assert
+        observer.ReceivedCalls().Should().BeEmpty();
+        _fixture.Client.Received(1).CaptureEvent(
+            Arg.Any<SentryEvent>(), Arg.Is<Scope>(s => s.Tags["tag"] == "value"), Arg.Any<SentryHint>());
+    }
+
+    [Fact]
+    public void CaptureEvent_Exception_BreadcrumbHintContainsException()
+    {
+        // Arrange
+        SentryHint hint = null;
+        _fixture.Options.SetBeforeBreadcrumb((breadcrumb, h) =>
+        {
+            hint = h;
+            return breadcrumb;
+        });
+        using var hub = _fixture.GetSut();
+        var exception = new Exception("original");
+
+        // Act
+        hub.CaptureEvent(new SentryEvent(exception));
+
+        // Assert
+        hint.Should().NotBeNull();
+        hint.Items[HintTypes.Exception].Should().BeSameAs(exception);
+    }
+
+    [Fact]
+    public void CaptureEvent_Exception_BeforeBreadcrumbCanFilterOnExceptionType()
+    {
+        // Arrange
+        _fixture.Options.SetBeforeBreadcrumb((breadcrumb, hint) =>
+            hint.Items.TryGetValue(HintTypes.Exception, out var exception) && exception is InvalidOperationException
+                ? null
+                : breadcrumb);
+        using var hub = _fixture.GetSut();
+        var scope = hub.ScopeManager.GetCurrent().Key;
+
+        // Act
+        hub.CaptureEvent(new SentryEvent(new InvalidOperationException("filtered")));
+        hub.CaptureEvent(new SentryEvent(new Exception("kept")));
+
+        // Assert
+        scope.Breadcrumbs.Should().ContainSingle(b => b.Category == "Exception")
+            .Which.Message.Should().Be("kept");
+    }
+
+    [Fact]
     public void CaptureEvent_WithMessageAndException_StoresExceptionMessageAsData()
     {
         // Arrange
@@ -543,6 +647,89 @@ public partial class HubTests : IDisposable
         // Assert
         transaction.Status.Should().Be(SpanStatus.Aborted);
         transaction.IsFinished.Should().BeTrue();
+    }
+
+    [Fact]
+    public void CaptureException_Terminal_AbortsActiveTransaction()
+    {
+        // Arrange
+        _fixture.Options.TracesSampleRate = 1.0;
+        var hub = _fixture.GetSut();
+
+        var transaction = hub.StartTransaction("test", "operation");
+        hub.ConfigureScope(scope => scope.Transaction = transaction);
+
+        // Act
+        hub.CaptureException(new Exception("test"), handled: false, terminal: true, _ => { });
+
+        // Assert
+        transaction.Status.Should().Be(SpanStatus.Aborted);
+        transaction.IsFinished.Should().BeTrue();
+    }
+
+    [Fact]
+    public void CaptureException_TerminalWithoutScopeCallback_AbortsActiveTransaction()
+    {
+        // Arrange
+        _fixture.Options.TracesSampleRate = 1.0;
+        var hub = _fixture.GetSut();
+
+        var transaction = hub.StartTransaction("test", "operation");
+        hub.ConfigureScope(scope => scope.Transaction = transaction);
+
+        // Act
+        hub.CaptureException(new Exception("test"), handled: false, terminal: true);
+
+        // Assert
+        transaction.Status.Should().Be(SpanStatus.Aborted);
+        transaction.IsFinished.Should().BeTrue();
+    }
+
+    [Fact]
+    public void CaptureException_NonTerminal_LeavesActiveTransactionRunning()
+    {
+        // Arrange
+        _fixture.Options.TracesSampleRate = 1.0;
+        var hub = _fixture.GetSut();
+
+        var transaction = hub.StartTransaction("test", "operation");
+        hub.ConfigureScope(scope => scope.Transaction = transaction);
+
+        // Act
+        hub.CaptureException(new Exception("test"), handled: false, terminal: false, _ => { });
+
+        // Assert
+        transaction.IsFinished.Should().BeFalse();
+    }
+
+    [Fact]
+    public void CaptureEvent_TerminalUnhandledException_DoesNotAbortOpenTelemetryTransaction()
+    {
+        // OpenTelemetry-instrumented transactions are owned and finished by the SentrySpanProcessor
+        // when the underlying Activity ends (which is also where the transaction name, operation and
+        // otel/response contexts get populated). Finishing them early here would capture them with the
+        // raw activity name and no otel context. See https://github.com/getsentry/sentry-dotnet/issues/5091
+
+        // Arrange
+        _fixture.Options.TracesSampleRate = 1.0;
+        _fixture.Options.Instrumenter = Instrumenter.OpenTelemetry;
+        var hub = _fixture.GetSut();
+
+        var transactionContext = new TransactionContext("test", "operation")
+        {
+            Instrumenter = Instrumenter.OpenTelemetry
+        };
+        var transaction = hub.StartTransaction(transactionContext);
+        hub.ConfigureScope(scope => scope.Transaction = transaction);
+
+        var exception = new Exception("test");
+        exception.SetSentryMechanism("test", handled: false, terminal: true);
+
+        // Act
+        hub.CaptureEvent(new SentryEvent(exception));
+
+        // Assert
+        transaction.IsFinished.Should().BeFalse();
     }
 
     [Fact]
@@ -846,14 +1033,16 @@ public partial class HubTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true, 0.4f, "backpressure")]
-    [InlineData(true, 0.6f, "sample_rate")]
-    [InlineData(false, 0.4f, "backpressure")]
-    [InlineData(false, 0.6f, "sample_rate")]
-    public void StartTransaction_Backpressure_SetsDiscardReason(bool usesTracesSampler, double sampleRand, string discardReason)
+    [InlineData(true, null, 0.4f, "backpressure")]
+    [InlineData(true, null, 0.6f, "sample_rate")]
+    [InlineData(false, null, 0.4f, "backpressure")]
+    [InlineData(false, null, 0.6f, "sample_rate")]
+    [InlineData(true, false, 0.4f, "backpressure")]
+    [InlineData(false, false, 0.4f, "sample_rate")]
+    public void StartTransaction_Backpressure_SetsDiscardReason(bool usesTracesSampler, bool? isSampledUpstream, double sampleRand, string discardReason)
     {
         // Arrange
-        var transactionContext = new TransactionContext("name", "operation");
+        var transactionContext = new TransactionContext("name", "operation", isSampled: isSampledUpstream);
 
         var clock = new MockClock(DateTimeOffset.UtcNow);
         _fixture.SampleRandHelper = Substitute.For<ISampleRandHelper>();
@@ -1016,6 +1205,38 @@ public partial class HubTests : IDisposable
         {
             transactionTracer.DynamicSamplingContext!.Items.Should().NotContainKey("replay_id");
         }
+    }
+
+    [Fact]
+    public void StartTransaction_OptionsReplaySession_UsesItsActiveReplayId()
+    {
+        var activeReplayId = SentryId.Create();
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.ActiveReplayId.Returns(activeReplayId);
+        _fixture.Options.ReplaySession = replaySession;
+        using var hub = new Hub(_fixture.Options, _fixture.Client);
+
+        var transaction = hub.StartTransaction(new TransactionContext("name", "operation"), new Dictionary<string, object>());
+
+        var transactionTracer = transaction.Should().BeOfType<TransactionTracer>().Subject;
+        transactionTracer.DynamicSamplingContext!.Items["replay_id"].Should().Be(activeReplayId.ToString());
+    }
+
+    [Fact]
+    public void GetBaggage_ErrorInTransactionCapturesReplay_CarriesCapturedReplayId()
+    {
+        var capturedReplayId = SentryId.Create();
+        var replaySession = Substitute.For<IReplaySession>();
+        replaySession.ActiveReplayId.Returns((SentryId?)null);
+        replaySession.CaptureReplay(Arg.Any<SentryEvent>()).Returns(capturedReplayId);
+        _fixture.Options.ReplaySession = replaySession;
+        using var hub = new Hub(_fixture.Options, new SentryClient(_fixture.Options, Substitute.For<IBackgroundWorker>()));
+        var transaction = hub.StartTransaction("name", "operation");
+        hub.ConfigureScope(scope => scope.Transaction = transaction);
+
+        hub.CaptureException(new InvalidOperationException("test"));
+
+        hub.GetBaggage().GetSentryMembers()["replay_id"].Should().Be(capturedReplayId.ToString());
     }
 
     [Fact]
@@ -1346,6 +1567,102 @@ public partial class HubTests : IDisposable
         transaction.IsSampled.Should().BeFalse();
     }
 
+    [Fact]
+    public void StartTransaction_TracesSamplerThrows_FallsBackToStaticAndLogsError()
+    {
+        // Arrange
+        var exception = new InvalidOperationException("sampler failed");
+        _fixture.Options.TracesSampler = _ => throw exception;
+        _fixture.Options.TracesSampleRate = 1.0;
+        _fixture.Options.AddDiagnosticLoggerSubstitute();
+        var hub = _fixture.GetSut();
+
+        // Act
+        var transaction = hub.StartTransaction("foo", "bar");
+
+        // Assert
+        transaction.IsSampled.Should().BeTrue();
+        _fixture.Options.ReceivedLogError(exception, "TracesSampler callback failed.");
+    }
+
+    [Fact]
+    public void StartTransaction_TracesSamplerThrows_PreservesInheritedDecision()
+    {
+        // Arrange
+        _fixture.Options.TracesSampler = _ => throw new InvalidOperationException("sampler failed");
+        _fixture.Options.TracesSampleRate = 0.0;
+        var hub = _fixture.GetSut();
+        var traceHeader = new SentryTraceHeader(
+            SentryId.Parse("75302ac48a024bde9a3b3734a82e36c8"),
+            SpanId.Parse("2000000000000000"),
+            true);
+
+        // Act
+        var transaction = hub.StartTransaction("foo", "bar", traceHeader);
+
+        // Assert
+        transaction.IsSampled.Should().BeTrue();
+    }
+
+    [Fact]
+    public void StartTransaction_TracesSamplerThrows_PreservesInheritedSampledOutDecision()
+    {
+        // Arrange
+        _fixture.Options.TracesSampler = _ => throw new InvalidOperationException("sampler failed");
+        _fixture.Options.TracesSampleRate = 1.0;
+        var hub = _fixture.GetSut();
+        var traceHeader = new SentryTraceHeader(
+            SentryId.Parse("75302ac48a024bde9a3b3734a82e36c8"),
+            SpanId.Parse("2000000000000000"),
+            false);
+
+        // Act
+        var transaction = hub.StartTransaction("foo", "bar", traceHeader);
+
+        // Assert
+        transaction.IsSampled.Should().BeFalse();
+    }
+
+    [Fact]
+    public void StartTransaction_TracesSamplerThrows_StaticSampleOut_RecordsSampleRateDiscard()
+    {
+        // Arrange
+        var recorder = Substitute.For<IClientReportRecorder>();
+        _fixture.Options.ClientReportRecorder = recorder;
+        _fixture.Options.TracesSampler = _ => throw new InvalidOperationException("sampler failed");
+        _fixture.Options.TracesSampleRate = 0.0;
+        var hub = _fixture.GetSut();
+
+        // Act
+        var transaction = hub.StartTransaction("foo", "bar");
+        transaction.Finish();
+
+        // Assert
+        transaction.IsSampled.Should().BeFalse();
+        recorder.Received(1).RecordDiscardedEvent(DiscardReason.SampleRate, DataCategory.Transaction);
+        recorder.Received(1).RecordDiscardedEvent(DiscardReason.SampleRate, DataCategory.Span, 1);
+    }
+
+    [Fact]
+    public void StartTransaction_DisableSentryTracing_DropsTransactionAndLogsWarning()
+    {
+        // Arrange
+        _fixture.Options.DisableSentryTracing = true;
+        _fixture.Options.AddDiagnosticLoggerSubstitute();
+        var hub = _fixture.GetSut();
+
+        // Act
+        var transaction = hub.StartTransaction("foo", "bar");
+
+        // Assert
+        transaction.Should().Be(NoOpTransaction.Instance);
+        _fixture.Options.DiagnosticLogger.Received(1).Log(
+            SentryLevel.Warning,
+            Arg.Is<string>(s => s.Contains("Sentry transaction dropped because OpenTelemetry is enabled")),
+            null,
+            Arg.Any<object[]>());
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1385,6 +1702,29 @@ public partial class HubTests : IDisposable
         header.SpanId.Should().Be(propagationContext.SpanId);
         header.TraceId.Should().Be(propagationContext.TraceId);
         header.IsSampled.Should().BeNull();
+    }
+
+    [Fact]
+    public void GetTraceHeader_ExternalPropagationContext_ReturnsHeaderFromExternalContext()
+    {
+        // Arrange
+        var traceId = SentryId.Parse("75302ac48a024bde9a3b3734a82e36c8");
+        var spanId = SpanId.Parse("2000000000000000");
+        var externalContext = Substitute.For<IExternalPropagationContext>();
+        externalContext.Snapshot().Returns(externalContext);
+        externalContext.TraceId.Returns(traceId);
+        externalContext.SpanId.Returns(spanId);
+        externalContext.IsSampled.Returns(true);
+        _fixture.Options.ExternalPropagationContext = externalContext;
+        var hub = _fixture.GetSut();
+
+        // Act
+        var header = hub.GetTraceHeader();
+
+        // Assert
+        header.TraceId.Should().Be(traceId);
+        header.SpanId.Should().Be(spanId);
+        header.IsSampled.Should().BeTrue();
     }
 
     [Theory]
@@ -1441,6 +1781,47 @@ public partial class HubTests : IDisposable
         Assert.Contains("sentry-trace_id=43365712692146d08ee11a729dfbcaca", baggage!.ToString());
     }
 
+    [Fact]
+    public void GetBaggage_ExternalPropagationContext_ReturnsBaggageFromExternalPropagationContext()
+    {
+        // Arrange
+        var expectedBaggageHeader = BaggageHeader.Create([]);
+        var externalContext = Substitute.For<IExternalPropagationContext>();
+        externalContext.Snapshot().Returns(externalContext);
+        externalContext.TraceId.Returns(SentryId.Parse("75302ac48a024bde9a3b3734a82e36c8"));
+        externalContext.GetBaggageHeader().Returns(expectedBaggageHeader);
+        _fixture.Options.ExternalPropagationContext = externalContext;
+        _fixture.Options.Instrumenter = Instrumenter.OpenTelemetry;
+        _fixture.Options.AddDiagnosticLoggerSubstitute();
+        var hub = _fixture.GetSut();
+
+        // Act
+        var baggage = hub.GetBaggage();
+
+        // Assert
+        baggage.Should().Be(expectedBaggageHeader);
+    }
+
+    [Fact]
+    public void GetBaggage_ExternalPropagationContext_NoActiveActivity_FallsThroughToPropagationContext()
+    {
+        // Arrange — external context has no active activity (TraceId is null)
+        var externalContext = Substitute.For<IExternalPropagationContext>();
+        externalContext.Snapshot().Returns(externalContext);
+        externalContext.TraceId.Returns((SentryId?)null);
+        _fixture.Options.ExternalPropagationContext = externalContext;
+        var propagationContext = new SentryPropagationContext(
+            SentryId.Parse("43365712692146d08ee11a729dfbcaca"), SpanId.Parse("1000000000000000"));
+        var hub = _fixture.GetSut();
+        hub.ConfigureScope(scope => scope.SetPropagationContext(propagationContext));
+
+        // Act
+        var baggage = hub.GetBaggage();
+
+        // Assert — should use the scope's propagation context, not an empty baggage header
+        baggage.ToString().Should().Contain("sentry-trace_id=43365712692146d08ee11a729dfbcaca");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1483,6 +1864,71 @@ public partial class HubTests : IDisposable
     }
 
     [Fact]
+    public void GetTraceparentHeader_ExternalPropagationContext_ReturnsHeaderFromExternalContext()
+    {
+        // Arrange
+        var traceId = SentryId.Parse("75302ac48a024bde9a3b3734a82e36c8");
+        var spanId = SpanId.Parse("2000000000000000");
+        var externalContext = Substitute.For<IExternalPropagationContext>();
+        externalContext.Snapshot().Returns(externalContext);
+        externalContext.TraceId.Returns(traceId);
+        externalContext.SpanId.Returns(spanId);
+        externalContext.IsSampled.Returns(true);
+        _fixture.Options.ExternalPropagationContext = externalContext;
+        var hub = _fixture.GetSut();
+
+        // Act
+        var header = hub.GetTraceparentHeader();
+
+        // Assert
+        header.Should().NotBeNull();
+        header!.TraceId.Should().Be(traceId);
+        header.SpanId.Should().Be(spanId);
+        header.IsSampled.Should().BeTrue();
+    }
+
+    [Fact]
+    public void CaptureEvent_ExternalPropagationContext_PrefersExternalContext()
+    {
+        // Arrange
+        var traceId = SentryId.Parse("5bd5f6d346b442dd9177dce9302fd737");
+        var parentSpanId = SpanId.Parse("3000000000000000");
+        var externalContext = Substitute.For<IExternalPropagationContext>();
+        externalContext.Snapshot().Returns(externalContext);
+        externalContext.TraceId.Returns(traceId);
+        externalContext.SpanId.Returns((SpanId?)null);
+        externalContext.ParentSpanId.Returns(parentSpanId);
+
+        var dynamicSamplingContext = BaggageHeader.Create(new List<KeyValuePair<string, string>>
+        {
+            {"sentry-trace_id", "5bd5f6d346b442dd9177dce9302fd737"},
+            {"sentry-public_key", "49d0f7386ad645858ae85020e393bef3"},
+            {"sentry-sample_rate", "1.0"}
+        }).CreateDynamicSamplingContext(_fixture.ReplaySession);
+        externalContext.GetDynamicSamplingContext(Arg.Any<SentryOptions>(), Arg.Any<IReplaySession>(), Arg.Any<Scope>())
+            .Returns(dynamicSamplingContext);
+
+        _fixture.Options.ExternalPropagationContext = externalContext;
+        _fixture.Options.TracesSampleRate = 1.0;
+        var hub = _fixture.GetSut();
+
+        // Also set a scope transaction to verify external context wins over span-based context.
+        var transaction = hub.StartTransaction("foo", "bar");
+        hub.ConfigureScope(scope => scope.Transaction = transaction);
+
+        var evt = new SentryEvent(new Exception("error"));
+
+        // Act
+        hub.CaptureEvent(evt);
+
+        // Assert
+        evt.Contexts.Trace.TraceId.Should().Be(traceId);
+        evt.Contexts.Trace.SpanId.Should().Be(default(SpanId));
+        evt.Contexts.Trace.ParentSpanId.Should().Be(parentSpanId);
+        evt.DynamicSamplingContext.Should().Be(dynamicSamplingContext);
+    }
+
+    [Fact]
     public void ContinueTrace_ReceivesHeaders_SetsPropagationContextAndReturnsTransactionContext()
     {
         // Arrange
@@ -1510,8 +1956,8 @@ public partial class HubTests : IDisposable
         {
             scope.PropagationContext.TraceId.Should().Be(SentryId.Parse("5bd5f6d346b442dd9177dce9302fd737"));
             scope.PropagationContext.ParentSpanId.Should().Be(SpanId.Parse("2000000000000000"));
-            Assert.NotNull(scope.PropagationContext._dynamicSamplingContext);
-            scope.PropagationContext._dynamicSamplingContext.Items.Should().Contain(baggageHeader.GetSentryMembers());
+            Assert.NotNull(scope.PropagationContext.DynamicSamplingContext);
+            scope.PropagationContext.DynamicSamplingContext.Items.Should().Contain(baggageHeader.GetSentryMembers());
         });
 
         transactionContext.TraceId.Should().Be(SentryId.Parse("5bd5f6d346b442dd9177dce9302fd737"));
@@ -1531,7 +1977,7 @@ public partial class HubTests : IDisposable
         hub.ScopeManager.ConfigureScope(scope =>
         {
             Assert.Null(scope.PropagationContext.ParentSpanId);
-            Assert.Null(scope.PropagationContext._dynamicSamplingContext);
+            Assert.Null(scope.PropagationContext.DynamicSamplingContext);
         });
 
         transactionContext.Name.Should().Be("test-name");
@@ -1564,8 +2010,8 @@ public partial class HubTests : IDisposable
         {
             scope.PropagationContext.TraceId.Should().Be(SentryId.Parse("5bd5f6d346b442dd9177dce9302fd737"));
             scope.PropagationContext.ParentSpanId.Should().Be(SpanId.Parse("2000000000000000"));
-            Assert.NotNull(scope.PropagationContext._dynamicSamplingContext);
-            scope.PropagationContext._dynamicSamplingContext.ToBaggageHeader().Members.Should().Contain(BaggageHeader.TryParse(baggageHeader)!.Members);
+            Assert.NotNull(scope.PropagationContext.DynamicSamplingContext);
+            scope.PropagationContext.DynamicSamplingContext.ToBaggageHeader().Members.Should().Contain(BaggageHeader.TryParse(baggageHeader)!.Members);
         });
 
         transactionContext.TraceId.Should().Be(SentryId.Parse("5bd5f6d346b442dd9177dce9302fd737"));
@@ -1585,7 +2031,7 @@ public partial class HubTests : IDisposable
         hub.ScopeManager.ConfigureScope(scope =>
         {
             Assert.Null(scope.PropagationContext.ParentSpanId);
-            Assert.Null(scope.PropagationContext._dynamicSamplingContext);
+            Assert.Null(scope.PropagationContext.DynamicSamplingContext);
         });
 
         transactionContext.Name.Should().Be("test-name");
@@ -1762,30 +2208,9 @@ public partial class HubTests : IDisposable
     }
 
     [Fact]
-    public void Logger_IsDisabled_DoesNotCaptureLog()
+    public void Logger_DoesCaptureLog()
     {
         // Arrange
-        Assert.False(_fixture.Options.EnableLogs);
-        var hub = _fixture.GetSut();
-
-        // Act
-        hub.Logger.LogWarning("Message");
-        hub.Logger.Flush();
-
-        // Assert
-        _fixture.Client.Received(0).CaptureEnvelope(
-            Arg.Is<Envelope>(envelope =>
-                envelope.Items.Single(item => item.Header["type"].Equals("log")).Payload.GetType().IsAssignableFrom(typeof(JsonSerializable))
-            )
-        );
-        hub.Logger.Should().BeOfType<DisabledSentryStructuredLogger>();
-    }
-
-    [Fact]
-    public void Logger_IsEnabled_DoesCaptureLog()
-    {
-        // Arrange
-        _fixture.Options.EnableLogs = true;
         var hub = _fixture.GetSut();
 
         // Act
@@ -1802,38 +2227,9 @@ public partial class HubTests : IDisposable
     }
 
     [Fact]
-    public void Logger_EnableAfterCreate_HasNoEffect()
-    {
-        // Arrange
-        Assert.False(_fixture.Options.EnableLogs);
-        var hub = _fixture.GetSut();
-
-        // Act
-        _fixture.Options.EnableLogs = true;
-
-        // Assert
-        hub.Logger.Should().BeOfType<DisabledSentryStructuredLogger>();
-    }
-
-    [Fact]
-    public void Logger_DisableAfterCreate_HasNoEffect()
-    {
-        // Arrange
-        _fixture.Options.EnableLogs = true;
-        var hub = _fixture.GetSut();
-
-        // Act
-        _fixture.Options.EnableLogs = false;
-
-        // Assert
-        hub.Logger.Should().BeOfType<DefaultSentryStructuredLogger>();
-    }
-
-    [Fact]
     public async Task Logger_FlushAsync_DoesCaptureLog()
     {
         // Arrange
-        _fixture.Options.EnableLogs = true;
         var hub = _fixture.GetSut();
 
         // Act
@@ -1858,7 +2254,6 @@ public partial class HubTests : IDisposable
     public void Logger_Dispose_DoesCaptureLog()
     {
         // Arrange
-        _fixture.Options.EnableLogs = true;
         var hub = _fixture.GetSut();
 
         // Act
@@ -1877,6 +2272,73 @@ public partial class HubTests : IDisposable
             )
         );
         hub.Logger.Should().BeOfType<DefaultSentryStructuredLogger>();
+    }
+
+    [Fact]
+    public void Metrics_DoesCaptureMetric()
+    {
+        // Arrange
+        var hub = _fixture.GetSut();
+
+        // Act
+        hub.Metrics.EmitCounter("sentry_tests.hub_tests.counter", 1);
+        hub.Metrics.Flush();
+
+        // Assert
+        _fixture.Client.Received(1).CaptureEnvelope(
+            Arg.Is<Envelope>(envelope =>
+                envelope.Items.Single(item => item.Header["type"].Equals("trace_metric")).Payload.GetType().IsAssignableFrom(typeof(JsonSerializable))
+            )
+        );
+        hub.Metrics.Should().BeOfType<DefaultSentryMetricEmitter>();
+    }
+
+    [Fact]
+    public async Task Metrics_FlushAsync_DoesCaptureMetric()
+    {
+        // Arrange
+        var hub = _fixture.GetSut();
+
+        // Act
+        hub.Metrics.EmitCounter("sentry_tests.hub_tests.counter", 1);
+        await hub.FlushAsync();
+
+        // Assert
+        _fixture.Client.Received(1).CaptureEnvelope(
+            Arg.Is<Envelope>(envelope =>
+                envelope.Items.Single(item => item.Header["type"].Equals("trace_metric")).Payload.GetType().IsAssignableFrom(typeof(JsonSerializable))
+            )
+        );
+        await _fixture.Client.Received(1).FlushAsync(
+            Arg.Is<TimeSpan>(timeout =>
+                timeout.Equals(_fixture.Options.FlushTimeout)
+            )
+        );
+        hub.Metrics.Should().BeOfType<DefaultSentryMetricEmitter>();
+    }
+
+    [Fact]
+    public void Metrics_Dispose_DoesCaptureMetric()
+    {
+        // Arrange
+        var hub = _fixture.GetSut();
+
+        // Act
+        hub.Metrics.EmitCounter("sentry_tests.hub_tests.counter", 1);
+        hub.Dispose();
+
+        // Assert
+        _fixture.Client.Received(1).CaptureEnvelope(
+            Arg.Is<Envelope>(envelope =>
+                envelope.Items.Single(item => item.Header["type"].Equals("trace_metric")).Payload.GetType().IsAssignableFrom(typeof(JsonSerializable))
+            )
+        );
+        _fixture.Client.Received(1).FlushAsync(
+            Arg.Is<TimeSpan>(timeout =>
+                timeout.Equals(_fixture.Options.ShutdownTimeout)
+            )
+        );
+        hub.Metrics.Should().BeOfType<DefaultSentryMetricEmitter>();
     }
 
     [Fact]
@@ -1960,14 +2422,20 @@ public partial class HubTests : IDisposable
     }
 
     [Fact]
-    public void Ctor_AutoSessionTrackingEnabled_StartsSession()
+    public async Task Ctor_AutoSessionTrackingEnabled_StartsSession()
     {
         // Arrange
         _fixture.Options.AutoSessionTracking = true;
         _fixture.Options.Release = "release";
+        var sessionStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _fixture.Client
+            .When(client => client.CaptureSession(Arg.Is<SessionUpdate>(s => s.IsInitial)))
+            .Do(_ => sessionStarted.TrySetResult(true));
 
         // Act
-        _ = _fixture.GetSut();
+        using var hub = _fixture.GetSut();
+        // On mobile, the app lifecycle tracker starts the session later, on the main thread
+        await Task.WhenAny(sessionStarted.Task, Task.Delay(TimeSpan.FromSeconds(5)));
 
         // Assert
         _fixture.Client.Received().CaptureSession(Arg.Is<SessionUpdate>(s => s.IsInitial));
@@ -2204,6 +2672,24 @@ public partial class HubTests : IDisposable
         _fixture.Client.Received(enabled ? 1 : 0).CaptureFeedback(Arg.Any<SentryFeedback>(), Arg.Is<Scope>(s => s.Tags["foo"] == "bar"), Arg.Any<SentryHint>());
     }
 
+    [Fact]
+    public void CaptureFeedback_ConfigureScope_ChangesNotSynced()
+    {
+        // Arrange
+        var observer = Substitute.For<IScopeObserver>();
+        _fixture.Options.ScopeObserver = observer;
+        _fixture.Options.EnableScopeSync = true;
+        using var hub = _fixture.GetSut();
+        hub.ConfigureScope(s => s.SetTag("existing", "value"));
+        observer.ClearReceivedCalls();
+
+        // Act
+        hub.CaptureFeedback(new SentryFeedback("Test feedback"), s => s.SetTag("tag", "value"));
+
+        // Assert
+        observer.ReceivedCalls().Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -2379,7 +2865,9 @@ public partial class HubTests : IDisposable
             Dsn = ValidDsn,
             AutoSessionTracking = false,
             IsGlobalModeEnabled = true,
-            Transport = transport
+            Transport = transport,
+            // The default of 2 seconds isn't always enough to flush on a busy CI runner
+            ShutdownTimeout = TimeSpan.FromSeconds(10)
         };
 
         if (cachingEnabled)
@@ -2388,6 +2876,8 @@ public partial class HubTests : IDisposable
         }
 
         var hub = new Hub(options);
+        // The hub doesn't dispose the client, so stop the cache worker before the temp directory is deleted
+        using var cachingTransport = options.Transport as CachingTransport;
         var id = hub.CaptureEvent(new SentryEvent());
 
         // Act
@@ -2432,9 +2922,7 @@ public partial class HubTests : IDisposable
     public void CaptureFeedback_InvalidEmail_FeedbackDropped(string email)
     {
         // Arrange
-        _fixture.Options.Debug = true;
-        _fixture.Options.DiagnosticLogger = Substitute.For<IDiagnosticLogger>();
-        _fixture.Options.DiagnosticLogger!.IsEnabled(Arg.Any<SentryLevel>()).Returns(true);
+        _fixture.Options.AddDiagnosticLoggerSubstitute();
         var hub = _fixture.GetSut();
         var feedback = new SentryFeedback("Test feedback", email);
 
@@ -2510,9 +2998,7 @@ public partial class HubTests : IDisposable
         _fixture.Options.AddIntegration(integration1);
         _fixture.Options.AddIntegration(integration2);
         _fixture.Options.AddIntegration(integration3);
-        _fixture.Options.Debug = true;
-        _fixture.Options.DiagnosticLogger = Substitute.For<IDiagnosticLogger>();
-        _fixture.Options.DiagnosticLogger!.IsEnabled(Arg.Any<SentryLevel>()).Returns(true);
+        _fixture.Options.AddDiagnosticLoggerSubstitute();
         var hub = _fixture.GetSut();
 
         // Act
@@ -2543,6 +3029,126 @@ public partial class HubTests : IDisposable
 
         // Assert
         integration.Disposed.Should().Be(1);
+    }
+
+#nullable enable
+    [Theory]
+    // strict=false: matching org IDs -> continue
+    [InlineData(false, "1", "1", true)]
+    // strict=false: no incoming org ID -> continue (permissive)
+    [InlineData(false, "1", null, true)]
+    // strict=false: incoming org ID but no SDK org ID -> continue (permissive)
+    [InlineData(false, null, "1", true)]
+    // strict=false: both missing -> continue
+    [InlineData(false, null, null, true)]
+    // strict=false: mismatched org IDs -> new trace (always)
+    [InlineData(false, "1", "2", false)]
+    // strict=true: matching org IDs -> continue
+    [InlineData(true, "1", "1", true)]
+    // strict=true: no incoming org ID -> new trace (strict requires match)
+    [InlineData(true, "1", null, false)]
+    // strict=true: incoming org ID but no SDK org ID -> new trace (strict requires match)
+    [InlineData(true, null, "1", false)]
+    // strict=true: both missing -> continue (nothing to compare)
+    [InlineData(true, null, null, true)]
+    // strict=true: mismatched org IDs -> new trace
+    [InlineData(true, "1", "2", false)]
+    public void ContinueTrace_StrictTraceContinuation_ValidatesOrgId(
+        bool strict, string? sdkOrgId, string? baggageOrgId, bool expectContinued)
+    {
+        // Arrange
+        var incomingTraceId = SentryId.Parse("bc6d53f15eb88f4320054569b8c553d4");
+
+        _fixture.Options.StrictTraceContinuation = strict;
+        _fixture.Options.OrgId = sdkOrgId;
+
+        var hub = _fixture.GetSut();
+
+        var traceHeader = new SentryTraceHeader(incomingTraceId, SpanId.Parse("b72fa28504b07285"), true);
+
+        var baggageMembers = new List<KeyValuePair<string, string>>
+        {
+            { "sentry-trace_id", "bc6d53f15eb88f4320054569b8c553d4" },
+            { "sentry-public_key", "49d0f7386ad645858ae85020e393bef3" },
+            { "sentry-sample_rate", "1.0" }
+        };
+        if (baggageOrgId is not null)
+        {
+            baggageMembers.Add(new KeyValuePair<string, string>("sentry-org_id", baggageOrgId));
+        }
+        var baggageHeader = BaggageHeader.Create(baggageMembers);
+
+        // Act
+        var transactionContext = hub.ContinueTrace(traceHeader, baggageHeader, "test-name");
+
+        // Assert
+        if (expectContinued)
+        {
+            transactionContext.TraceId.Should().Be(incomingTraceId,
+                "trace should be continued when org IDs match or validation passes");
+        }
+        else
+        {
+            transactionContext.TraceId.Should().NotBe(incomingTraceId,
+                "a new trace should be started when org ID validation fails");
+        }
+    }
+
+    [Fact]
+    public void ContinueTrace_OrgIdFromDsn_IsUsedForValidation()
+    {
+        // Arrange - DSN with org ID "1" in the subdomain
+        _fixture.Options.Dsn = "https://key@o1.ingest.us.sentry.io/123";
+        _fixture.Options.StrictTraceContinuation = true;
+
+        var hub = _fixture.GetSut();
+
+        var incomingTraceId = SentryId.Parse("bc6d53f15eb88f4320054569b8c553d4");
+        var traceHeader = new SentryTraceHeader(incomingTraceId, SpanId.Parse("b72fa28504b07285"), true);
+
+        // Baggage with matching org_id=1
+        var baggageHeader = BaggageHeader.Create(new List<KeyValuePair<string, string>>
+        {
+            { "sentry-trace_id", "bc6d53f15eb88f4320054569b8c553d4" },
+            { "sentry-public_key", "49d0f7386ad645858ae85020e393bef3" },
+            { "sentry-sample_rate", "1.0" },
+            { "sentry-org_id", "1" }
+        });
+
+        // Act
+        var transactionContext = hub.ContinueTrace(traceHeader, baggageHeader, "test-name");
+
+        // Assert - should continue because org IDs match
+        transactionContext.TraceId.Should().Be(incomingTraceId);
+    }
+
+    [Fact]
+    public void ContinueTrace_OrgIdOptionOverridesDsn()
+    {
+        // Arrange - DSN has org ID "1", but OrgId option overrides to "2"
+        _fixture.Options.Dsn = "https://key@o1.ingest.us.sentry.io/123";
+        _fixture.Options.OrgId = "2";
+        _fixture.Options.StrictTraceContinuation = false;
+
+        var hub = _fixture.GetSut();
+
+        var incomingTraceId = SentryId.Parse("bc6d53f15eb88f4320054569b8c553d4");
+        var traceHeader = new SentryTraceHeader(incomingTraceId, SpanId.Parse("b72fa28504b07285"), true);
+
+        // Baggage with org_id=1 (matches DSN but not the override)
+        var baggageHeader = BaggageHeader.Create(new List<KeyValuePair<string, string>>
+        {
+            { "sentry-trace_id", "bc6d53f15eb88f4320054569b8c553d4" },
+            { "sentry-public_key", "49d0f7386ad645858ae85020e393bef3" },
+            { "sentry-sample_rate", "1.0" },
+            { "sentry-org_id", "1" }
+        });
+
+        // Act
+        var transactionContext = hub.ContinueTrace(traceHeader, baggageHeader, "test-name");
+
+        // Assert - should NOT continue because OrgId override (2) != baggage org_id (1)
+        transactionContext.TraceId.Should().NotBe(incomingTraceId);
     }
 }
 

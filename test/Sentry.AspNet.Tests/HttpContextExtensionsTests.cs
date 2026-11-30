@@ -1,3 +1,5 @@
+using Sentry.Internal.DataCollection;
+using Sentry.Internal.OpenTelemetry;
 using HttpCookie = System.Web.HttpCookie;
 
 namespace Sentry.AspNet.Tests;
@@ -73,10 +75,11 @@ public class HttpContextExtensionsTests
         // Assert
         transaction.IsFinished.Should().BeTrue();
         transaction.Status.Should().Be(SpanStatus.NotFound);
+        transaction.Data.Should().Contain(OtelSemanticConventions.AttributeHttpResponseStatusCode, 404);
     }
 
     [Fact]
-    public void StartSentryTransaction_SendDefaultPii_set_to_true_sets_cookies()
+    public void StartSentryTransaction_SendDefaultPii_set_to_true_filters_cookies()
     {
         // Arrange
         using var _ = SentrySdk.UseHub(new Hub(
@@ -88,13 +91,19 @@ public class HttpContextExtensionsTests
             },
             Substitute.For<ISentryClient>()
         ));
-        var context = HttpContextBuilder.BuildWithCookies(new[] { new HttpCookie("foo", "bar") });
+        var context = HttpContextBuilder.BuildWithCookies(new[]
+        {
+            new HttpCookie("user_session", "abc"),
+            new HttpCookie("theme", "dark-mode")
+        });
 
         // Act
         var transaction = context.StartSentryTransaction();
 
         // Assert
-        transaction.Request.Cookies.Should().Be("foo=bar");
+        transaction.Request.Cookies.Should().Be("user_session=[Filtered]; theme=dark-mode");
+        var attribute = transaction.Data[CookieFilter.RequestCookieAttribute].Should().BeOfType<string[]>().Subject;
+        attribute.Should().Equal("user_session=[Filtered]", "theme=dark-mode");
     }
 
     [Fact]
@@ -135,6 +144,47 @@ public class HttpContextExtensionsTests
 
         // Assert
         transaction.Request.Cookies.Should().BeNull();
+    }
+
+    [Fact]
+    public void StartSentryTransaction_DataCollectionCookiesOff_DoesNotSetCookies()
+    {
+        var options = new SentryOptions
+        {
+            Dsn = ValidDsn,
+            TracesSampleRate = 1.0,
+            SendDefaultPii = true
+        };
+        options.ConfigureDataCollection(dataCollection => dataCollection.Cookies = KeyValueCollectionBehavior.Off);
+        using var _ = SentrySdk.UseHub(new Hub(options, Substitute.For<ISentryClient>()));
+        var context = HttpContextBuilder.BuildWithCookies(new[] { new HttpCookie("theme", "dark-mode") });
+
+        var transaction = context.StartSentryTransaction();
+
+        transaction.Request.Cookies.Should().BeNull();
+        transaction.Data.Should().NotContainKey(CookieFilter.RequestCookieAttribute);
+    }
+
+    [Fact]
+    public void StartSentryTransaction_DataCollectionCookiesDenyList_FiltersCookiesWithoutSendDefaultPii()
+    {
+        var options = new SentryOptions
+        {
+            Dsn = ValidDsn,
+            TracesSampleRate = 1.0,
+            SendDefaultPii = false
+        };
+        options.ConfigureDataCollection(_ => { });
+        using var _ = SentrySdk.UseHub(new Hub(options, Substitute.For<ISentryClient>()));
+        var context = HttpContextBuilder.BuildWithCookies(new[]
+        {
+            new HttpCookie("user_session", "abc"),
+            new HttpCookie("theme", "dark-mode")
+        });
+
+        var transaction = context.StartSentryTransaction();
+
+        transaction.Request.Cookies.Should().Be("user_session=[Filtered]; theme=dark-mode");
     }
 
     [Fact]
