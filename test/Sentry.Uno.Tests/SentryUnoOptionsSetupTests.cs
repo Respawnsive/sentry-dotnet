@@ -23,7 +23,6 @@ public class SentryUnoOptionsSetupTests
 
         setup.Configure(options);
 
-        options.InitializeSdk.Should().BeFalse();
         options.IsGlobalModeEnabled.Should().BeTrue();
         options.DiagnosticLogger.Should().NotBeNull();
         options.IncludeTextInBreadcrumbs.Should().BeTrue();

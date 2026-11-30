@@ -12,12 +12,12 @@ namespace Sentry.Uno.Internal;
 internal sealed class SentryUnoLoggerProvider : SentryLoggerProvider
 {
     public SentryUnoLoggerProvider(IOptions<SentryUnoOptions> options, IHub hub)
-        : base(options, hub)
+        : base(hub, SystemClock.Clock, options.Value.Logging)
     {
     }
 
     internal SentryUnoLoggerProvider(SentryUnoOptions options, IHub hub, ISystemClock clock)
-        : base(hub, clock, options)
+        : base(hub, clock, options.Logging)
     {
     }
 }

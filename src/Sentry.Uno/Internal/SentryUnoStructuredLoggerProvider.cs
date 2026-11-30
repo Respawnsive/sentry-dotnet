@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Sentry.Extensions.Logging;
 using Sentry.Infrastructure;
 
@@ -11,22 +10,13 @@ namespace Sentry.Uno.Internal;
 [ProviderAlias("Sentry")]
 internal sealed class SentryUnoStructuredLoggerProvider : SentryStructuredLoggerProvider
 {
-    public SentryUnoStructuredLoggerProvider(IOptions<SentryUnoOptions> options, IHub hub)
-        : this(options.Value, hub, SystemClock.Clock, CreateSdkVersion())
+    public SentryUnoStructuredLoggerProvider(IHub hub)
+        : this(hub, SystemClock.Clock)
     {
     }
 
-    internal SentryUnoStructuredLoggerProvider(SentryUnoOptions options, IHub hub, ISystemClock clock, SdkVersion sdk)
-        : base(options, hub, clock, sdk)
+    internal SentryUnoStructuredLoggerProvider(IHub hub, ISystemClock clock)
+        : base(hub, clock)
     {
-    }
-
-    private static SdkVersion CreateSdkVersion()
-    {
-        return new SdkVersion
-        {
-            Name = Constants.SdkName,
-            Version = Constants.SdkVersion,
-        };
     }
 }

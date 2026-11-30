@@ -3,7 +3,7 @@ using Sentry.Extensions.Logging;
 namespace Sentry.Uno;
 
 /// <inheritdoc cref="BindableSentryOptions"/>
-internal class BindableSentryUnoOptions : BindableSentryLoggingOptions
+internal class BindableSentryUnoOptions : BindableSentryHostOptions
 {
     public bool? IncludeTextInBreadcrumbs { get; set; }
     public bool? IncludeTitleInBreadcrumbs { get; set; }

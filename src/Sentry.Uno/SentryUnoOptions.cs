@@ -5,7 +5,7 @@ namespace Sentry.Uno;
 /// <summary>
 /// Sentry Uno integration options.
 /// </summary>
-public class SentryUnoOptions : SentryLoggingOptions
+public class SentryUnoOptions : SentryHostOptions
 {
     /// <summary>
     /// Creates a new instance of <see cref="SentryUnoOptions"/>.
@@ -15,6 +15,15 @@ public class SentryUnoOptions : SentryLoggingOptions
         AutoSessionTracking = true;
         DetectStartupTime = StartupTimeDetectionMode.Fast;
         IsEnvironmentUser = false;
+    }
+
+    /// <summary>
+    /// Gets or sets whether Sentry structured logs are enabled.
+    /// </summary>
+    public bool EnableLogs
+    {
+        get => LogsEnabled;
+        set => LogsEnabled = value;
     }
 
     /// <summary>

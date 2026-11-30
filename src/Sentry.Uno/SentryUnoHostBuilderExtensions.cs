@@ -3,7 +3,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Sentry;
 using Sentry.Extensibility;
+using Sentry.Extensions.Logging;
 using Sentry.Extensions.Logging.Extensions.DependencyInjection;
 using Sentry.Uno;
 using Sentry.Uno.Internal;
@@ -51,8 +53,12 @@ public static class SentryUnoHostBuilderExtensions
             }
 
             services.AddLogging();
-            services.AddSingleton<ILoggerProvider, SentryUnoLoggerProvider>();
-            services.AddSingleton<ILoggerProvider, SentryUnoStructuredLoggerProvider>();
+            HostLoggerProviders.Add(
+                services,
+                events: c => new SentryUnoLoggerProvider(
+                    c.GetRequiredService<IOptions<SentryUnoOptions>>(), c.GetRequiredService<IHub>()),
+                structuredLogs: c => new SentryUnoStructuredLoggerProvider(c.GetRequiredService<IHub>()));
+            services.TryAddSingleton<HostIntegrationMarker>();
             services.AddSingleton<IConfigureOptions<SentryUnoOptions>, SentryUnoOptionsSetup>();
             services.AddSingleton<Disposer>();
             services.AddSingleton<IHostedService, SentryUnoInitializer>();
@@ -63,7 +69,7 @@ public static class SentryUnoHostBuilderExtensions
             services.TryAddSingleton<UnoWindowTracker>();
 #endif
 
-            services.AddSentry<SentryUnoOptions>();
+            services.AddSentry<SentryUnoOptions>(initializeSdk: false);
         });
 
         return builder;
