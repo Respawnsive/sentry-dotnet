@@ -45,6 +45,17 @@ internal class AssemblyStoreExplorer
     { }
 
     public static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage) Open(string inputFile, DebugLogger? logger)
+        => Open(inputFile, supportedAbis: null, logger);
+
+    /// <summary>
+    /// Opens the assembly stores of <paramref name="inputFile"/>.
+    /// </summary>
+    /// <remarks>
+    /// When <paramref name="supportedAbis"/> is given, only the store of the first supported ABI (in the device's
+    /// order of preference) is extracted. Each store can weigh hundreds of MB once inflated (debug builds of large
+    /// apps ship one per ABI), so extracting all of them and filtering afterwards stalls the first captured event.
+    /// </remarks>
+    public static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage) Open(string inputFile, IList<string>? supportedAbis, DebugLogger? logger)
     {
         var (format, info) = Utils.DetectFileFormat(inputFile);
         if (info == null)
@@ -65,33 +76,57 @@ internal class AssemblyStoreExplorer
                 return (new List<AssemblyStoreExplorer> { new AssemblyStoreExplorer(info, logger) }, null);
 
             case FileFormat.Aab:
-                return OpenAab(info, logger);
+                return OpenAab(info, supportedAbis, logger);
 
             case FileFormat.AabBase:
-                return OpenAabBase(info, logger);
+                return OpenAabBase(info, supportedAbis, logger);
 
             case FileFormat.Apk:
-                return OpenApk(info, logger);
+                return OpenApk(info, supportedAbis, logger);
 
             default:
                 return (null, $"File '{inputFile}' has an unsupported format '{format}'");
         }
     }
 
-    private static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage) OpenAab(FileInfo fi, DebugLogger? logger)
-        => OpenCommon(fi, StoreReader.AabPaths, logger);
+    private static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage) OpenAab(FileInfo fi, IList<string>? supportedAbis, DebugLogger? logger)
+        => OpenCommon(fi, StoreReader.AabPaths, supportedAbis, logger);
 
-    private static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage) OpenAabBase(FileInfo fi, DebugLogger? logger)
-        => OpenCommon(fi, StoreReader.AabBasePaths, logger);
+    private static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage) OpenAabBase(FileInfo fi, IList<string>? supportedAbis, DebugLogger? logger)
+        => OpenCommon(fi, StoreReader.AabBasePaths, supportedAbis, logger);
 
-    private static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage) OpenApk(FileInfo fi, DebugLogger? logger)
-        => OpenCommon(fi, StoreReader.ApkPaths, logger);
+    private static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage) OpenApk(FileInfo fi, IList<string>? supportedAbis, DebugLogger? logger)
+        => OpenCommon(fi, StoreReader.ApkPaths, supportedAbis, logger);
 
-    private static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage) OpenCommon(FileInfo fi, IList<string> paths, DebugLogger? logger)
+    private static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage) OpenCommon(FileInfo fi, IList<string> paths, IList<string>? supportedAbis, DebugLogger? logger)
     {
         using var zip = ZipFile.OpenRead(fi.FullName);
-        var (explorers, errorMessage, pathsFound) = TryLoad(fi, zip, paths, logger);
+        var (explorers, errorMessage, pathsFound) = supportedAbis is null
+            ? TryLoad(fi, zip, paths, logger)
+            : TryLoadPreferred(fi, zip, paths, supportedAbis, logger);
         return pathsFound ? (explorers, errorMessage) : (null, "Unable to find any blob entries");
+    }
+
+    private static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage, bool pathsFound) TryLoadPreferred(
+        FileInfo fi, ZipArchive zip, IList<string> paths, IList<string> supportedAbis, DebugLogger? logger)
+    {
+        foreach (var abi in supportedAbis)
+        {
+            var abiSegment = "/" + abi + "/";
+            foreach (var path in paths)
+            {
+                if (!path.Contains(abiSegment, StringComparison.Ordinal) || zip.GetEntry(path) is not { } entry)
+                {
+                    continue;
+                }
+
+                logger?.Invoke(DebugLoggerLevel.Debug, "Extracting assembly store {0} ({1} bytes)", path, entry.Length);
+                var stream = entry.Extract();
+                return (new List<AssemblyStoreExplorer> { new(stream, $"{fi.FullName}!{path}", logger) }, null, true);
+            }
+        }
+
+        return (null, null, false);
     }
 
     private static (IList<AssemblyStoreExplorer>? explorers, string? errorMessage, bool pathsFound) TryLoad(FileInfo fi, ZipArchive zip, IList<string> paths, DebugLogger? logger)

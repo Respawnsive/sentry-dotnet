@@ -16,7 +16,7 @@ internal class AndroidAssemblyStoreReader : IAndroidAssemblyReader
         List<AssemblyStoreExplorer> supportedExplorers = [];
 
         // First we check the base.apk for an assembly store
-        var (explorers, errorMessage) = AssemblyStoreExplorer.Open(inputFile, logger);
+        var (explorers, errorMessage) = AssemblyStoreExplorer.Open(inputFile, supportedAbis, logger);
         if (explorers is null)
         {
             logger?.Invoke(DebugLoggerLevel.Debug, "Unable to read store information for {0}: {1}", inputFile, errorMessage);
@@ -30,7 +30,7 @@ internal class AndroidAssemblyStoreReader : IAndroidAssemblyReader
                     logger?.Invoke(DebugLoggerLevel.Debug, "No split config detected at: '{0}'", splitFilePath);
                     continue;
                 }
-                (explorers, errorMessage) = AssemblyStoreExplorer.Open(splitFilePath, logger);
+                (explorers, errorMessage) = AssemblyStoreExplorer.Open(splitFilePath, supportedAbis, logger);
                 if (explorers is not null)
                 {
                     supportedExplorers.AddRange(explorers); // If the error is null then this is not null

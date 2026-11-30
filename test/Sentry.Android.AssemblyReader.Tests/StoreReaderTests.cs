@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using Sentry.Android.AssemblyReader.V2;
 
 namespace Sentry.Android.AssemblyReader.Tests;
@@ -57,6 +58,42 @@ public class StoreReaderTests
 
         // Assert
         act.Should().Throw<InvalidOperationException>().WithMessage("*testStore*index*");
+    }
+
+    [Fact]
+    public void Open_WithSupportedAbis_ExtractsOnlyThePreferredAbiStore()
+    {
+        // Arrange: an APK shipping one assembly store per ABI, like debug builds of multi-RID apps
+        var apkPath = Path.Combine(Path.GetTempPath(), $"multi-abi-{Guid.NewGuid():N}.apk");
+        try
+        {
+            using (var zip = ZipFile.Open(apkPath, ZipArchiveMode.Create))
+            {
+                zip.CreateEntry("AndroidManifest.xml");
+                AddStore(zip, "lib/arm64-v8a/libassembly-store.so", 0x80000003u | 0x00010000u, sizeof(uint));
+                AddStore(zip, "lib/armeabi-v7a/libassembly-store.so", 0x00000003u | 0x00020000u, sizeof(uint));
+                AddStore(zip, "lib/x86_64/libassembly-store.so", 0x80000003u | 0x00030000u, sizeof(uint));
+            }
+
+            // Act
+            var (preferred, _) = AssemblyStoreExplorer.Open(apkPath, ["x86_64", "arm64-v8a"], null);
+            var (all, _) = AssemblyStoreExplorer.Open(apkPath, null);
+
+            // Assert
+            preferred.Should().ContainSingle().Which.TargetArch.Should().Be(AndroidTargetArch.X86_64);
+            all.Should().HaveCount(3);
+        }
+        finally
+        {
+            File.Delete(apkPath);
+        }
+
+        static void AddStore(ZipArchive zip, string path, uint version, int nameHashSize)
+        {
+            using var store = CreateStore(version, nameHashSize, "testAssembly.dll");
+            using var entry = zip.CreateEntry(path).Open();
+            store.CopyTo(entry);
+        }
     }
 
     private static MemoryStream CreateStore(uint version, int nameHashSize, string assemblyName)

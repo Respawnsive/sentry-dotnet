@@ -1539,8 +1539,9 @@ public class SentryOptions
         Android = new AndroidOptions();
         Native = new NativeOptions(this);
 
-        var reader = new Lazy<IAndroidAssemblyReader?>(() => AndroidHelpers.GetAndroidAssemblyReader(DiagnosticLogger));
-        AssemblyReader = name => reader.Value?.TryReadAssembly(name);
+        // Never open the reader on the capturing thread: it can take seconds on large apps (see BackgroundAssemblyReader).
+        var reader = new BackgroundAssemblyReader(() => AndroidHelpers.GetAndroidAssemblyReader(DiagnosticLogger), () => DiagnosticLogger);
+        AssemblyReader = name => reader.TryGet()?.TryReadAssembly(name);
 
 #elif __IOS__
         Native = new NativeOptions(this);
